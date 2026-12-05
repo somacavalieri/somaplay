@@ -293,6 +293,9 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
 .checkbox.on{background:var(--accent);border-color:var(--accent)}
 .check-row .nm{flex:1;text-align:left;font-size:15px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .check-row .ct{color:var(--muted);font-size:13px}
+/* Subtítulo de uma caixa (Livros, no export): a .check-row tem 52px fixos, e
+   as duas linhas cabem neles. */
+.check-row .nm .sub{display:block;font-size:12px;font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
 
 /* A linha de fonte em Configurações tem DOIS botões (marcar / excluir), então
    ela é um <div> e não um <button> — botão dentro de botão é HTML inválido.

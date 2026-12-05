@@ -55,6 +55,14 @@ Nothing yet.
 
 ### Changed
 
+- **Exporting with Books checked writes one file per book.** The library goes
+  in one file and each book in a file of its own, with the name "Exportar
+  livro" already gives it (`somaplay-livro-<title>-<date>.somaplay`). The
+  single file of hundreds of MB is exactly what a tablet fails to read from
+  Google Drive; the set imports in one go, in either mode. The Books checkbox
+  says so before the click, and the browser asks once to allow several
+  downloads.
+
 - **"Substituir tudo" no longer deletes before it writes.** The chosen files
   count as one backup: everything is copied first, and the library is swapped
   in a single IndexedDB transaction only when every file has arrived. On any
@@ -68,6 +76,11 @@ Nothing yet.
   cancelled mid-copy; a merge writes each file in one transaction instead of
   one per song.
 - The screen stays on during an import, and leaving the page asks first.
+
+### Fixed
+
+- With every source unchecked and Books checked, Export wrote the whole library
+  while its button promised only the books. It now writes only the books.
 
   Precache: SHELL ~0.89 MB + VENDOR ~4.68 MB = ~5.57 MB.
 

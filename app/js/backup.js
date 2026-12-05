@@ -7,7 +7,7 @@ import { mergePlan } from './merge.js';
 import { chordbookRecords, replaceChordbook, mergeChordbookRecords } from './chordbook.js';
 import { t } from './i18n.js';
 import { PARTES_TODAS, normalizaPartes, podaPorPartes } from './partes.js';
-import { ErroImportacao, posicoesDosBlobs } from './importacao.js';
+import { ErroImportacao, posicoesDosBlobs, planoDoExport } from './importacao.js';
 import { blobIdsDosLivros } from './books.js';
 import { limpaHTML } from './anotacoes.js';
 
@@ -122,6 +122,38 @@ export async function exportLibrary({ songIds = null, listIds = null, bookIds = 
     cifras: t('share.word.cifras'), audio: t('share.word.audio'), livros: t('share.word.livros'),
   });
   return new File([header, ...parts], nome, { type: 'application/octet-stream' });
+}
+
+// O que o botão Exportar de Configurações grava, arquivo por arquivo, como os
+// argumentos de exportLibrary. Pura, para o teste ver o que sai sem navegador.
+//
+// Com a caixa Livros marcada, cada livro sai num arquivo seu — o arquivo único
+// de centenas de MB é exatamente o que o Android não consegue ler do Drive.
+//
+// A biblioteca declara `livros` e não leva nenhum (`bookIds` vazio). A spec
+// pedia "sem declarar livros", e foi vencida por um motivo só: exportCompleto
+// (partes.js) exige TODAS as partes, e sem `livros` o backup completo cairia na
+// cópia campo a campo, perdendo em silêncio qualquer campo fora de CAMPOS. Na
+// volta tanto faz: o merge mantém a estante quando o arquivo não traz livro, e
+// o substituir decide pelo CONTEÚDO (`books`), não pela declaração.
+//
+// O livro sai com o MESMO nome do "Exportar livro" do menu do livro — `{}` nas
+// palavras, de propósito: o recorte já diz `livro-`. `songIds`/`listIds`
+// vazios, e não null: null é "tudo" no recorte, e arrastaria a biblioteca
+// inteira para dentro do arquivo de um livro.
+export function arquivosDoExport({ partes, nMusicas, temConteudo, books, songIds, listIds, recorte, stamp, palavras }) {
+  const plano = planoDoExport({ partes, nMusicas, temConteudo, books });
+  const out = [];
+  if (plano.biblioteca) {
+    out.push({ songIds, listIds, bookIds: new Set(), partes, fileName: nomeDoExport(recorte, stamp, partes, palavras) });
+  }
+  for (const b of plano.livros) {
+    out.push({
+      songIds: new Set(), listIds: new Set(), bookIds: new Set([b.id]), partes: ['livros'],
+      fileName: nomeDoExport(`livro-${b.titulo}`, stamp, ['livros'], {}),
+    });
+  }
+  return out;
 }
 
 // O caminho de sempre: o arquivo cai na pasta de downloads. É o que Exportar

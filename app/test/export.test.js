@@ -11,8 +11,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { recorteParaExport, recorteDeFontes, nomeDoExport, stampDeHoje, avisosDeSubstituir,
-  conflitosDeNotas, aplicaDecisaoNotas } from '../js/backup.js';
-import { PARTES_TODAS, PARTES_DE_MUSICA, fundeMusica } from '../js/partes.js';
+  conflitosDeNotas, aplicaDecisaoNotas, arquivosDoExport } from '../js/backup.js';
+import { PARTES_TODAS, PARTES_DE_MUSICA, fundeMusica, podaPorPartes } from '../js/partes.js';
 
 // 'ar3' não tem música de propósito: sem ele, o teste do recorte nulo passaria
 // mesmo se os artistas fossem filtrados, e a asserção que mais importa não
@@ -364,4 +364,64 @@ test('aplicaDecisaoNotas não mexe em nada quando a decisão é "substituir"', (
   const doArquivo = [{ id: 's1', anotacoes: '<p>do arquivo</p>' }];
   aplicaDecisaoNotas(doArquivo, 'substituir', ['s1']);
   assert.equal(doArquivo[0].anotacoes, '<p>do arquivo</p>');
+});
+
+// ---------- o botão Exportar com a caixa Livros: um arquivo por livro ----------
+//
+// O arquivo único de 840 MB é exatamente o que quebra no tablet lendo do Google
+// Drive. Com Livros marcado, a biblioteca sai num arquivo e cada livro num seu,
+// com o MESMO nome que o "Exportar livro" do menu do livro já dá.
+
+const LIVROS = [{ id: 'b1', titulo: 'Songbook Gil vol. 2' }, { id: 'b2', titulo: 'Real Book' }];
+const pedido = (extra) => ({
+  partes: [...PARTES_TODAS], nMusicas: 3, temConteudo: true, books: LIVROS,
+  songIds: null, listIds: null, recorte: 'backup', stamp: '2026-12-05', palavras: PALAVRAS, ...extra,
+});
+
+test('arquivosDoExport: com Livros marcado, a biblioteca sai sem livro e cada livro sai sozinho', () => {
+  const arqs = arquivosDoExport(pedido());
+  assert.equal(arqs.length, 3);
+  const [bib, l1, l2] = arqs;
+  assert.equal(bib.fileName, 'somaplay-backup-2026-12-05.somaplay');
+  assert.equal(bib.bookIds.size, 0);
+  assert.deepEqual([...l1.bookIds], ['b1']);
+  assert.deepEqual([...l2.bookIds], ['b2']);
+  assert.deepEqual(l1.partes, ['livros']);
+  assert.equal(l1.songIds.size, 0, 'songIds null seria "todas as músicas" dentro do arquivo do livro');
+  assert.equal(l1.listIds.size, 0);
+  assert.equal(l1.fileName, 'somaplay-livro-songbook-gil-vol-2-2026-12-05.somaplay');
+  assert.equal(l2.fileName, 'somaplay-livro-real-book-2026-12-05.somaplay');
+});
+
+// A spec dizia "sem declarar livros". Tirar `livros` do `partes` tira o export
+// do caminho rápido de podaPorPartes — exportCompleto exige TODAS as partes —, e
+// o backup completo passaria a copiar campo a campo, perdendo em silêncio
+// qualquer campo fora de CAMPOS. Declarar livros sem trazer nenhum não muda nada
+// na volta: o merge mantém a estante, e o substituir lê o CONTEÚDO (books).
+test('arquivosDoExport: o arquivo da biblioteca ainda devolve o registro inteiro', () => {
+  const [bib] = arquivosDoExport(pedido());
+  const s = { id: 's1', artistId: 'ar1', title: 'X', campoQueAindaNaoExiste: 42 };
+  assert.deepEqual(podaPorPartes([s], bib.partes), [s]);
+});
+
+test('arquivosDoExport: o recorte de fontes e de listas vale para a biblioteca, nunca para o livro', () => {
+  const songIds = new Set(['s1']);
+  const listIds = new Set();
+  const [bib, livro] = arquivosDoExport(pedido({ songIds, listIds, recorte: 'songbook' }));
+  assert.equal(bib.songIds, songIds);
+  assert.equal(bib.listIds, listIds);
+  assert.equal(bib.fileName, 'somaplay-songbook-2026-12-05.somaplay');
+  assert.equal(livro.songIds.size, 0);
+});
+
+test('arquivosDoExport: sem música a exportar, só os livros saem', () => {
+  assert.deepEqual(arquivosDoExport(pedido({ temConteudo: false })).map((a) => a.partes), [['livros'], ['livros']]);
+  assert.deepEqual(arquivosDoExport(pedido({ nMusicas: 0 })).map((a) => [...a.bookIds]), [['b1'], ['b2']]);
+});
+
+test('arquivosDoExport: Livros desmarcado — um arquivo só, como antes', () => {
+  const ps = PARTES_TODAS.filter((p) => p !== 'livros');
+  const arqs = arquivosDoExport(pedido({ partes: ps }));
+  assert.equal(arqs.length, 1);
+  assert.deepEqual(arqs[0].partes, ps);
 });

@@ -27,8 +27,8 @@ import { renderAddEdit, newDraft, syncDraftFromDOM, commitDraft } from './render
 import { renderEstilo } from './render/estilo.js';
 import { renderSettings, fillStorageInfo } from './render/settings.js';
 import { renderChordbook } from './render/chordbookscreen.js';
-import { exportLibrary, entregaArquivo, baixaArquivo, recorteDeFontes, nomeDoExport,
-  stampDeHoje } from './backup.js';
+import { exportLibrary, entregaArquivo, baixaVarios, recorteDeFontes, nomeDoExport,
+  stampDeHoje, arquivosDoExport } from './backup.js';
 import {
   configuraImportador, iniciaImportacao, cancelaImportacao, fechaImportacao, confirmaTroca,
   escolheDeNovo, retomaSeInterrompida, painelAberto,
@@ -990,24 +990,39 @@ const actions = {
       apagandoFonte = false;
     }
   },
+  // O que sai é decidido por arquivosDoExport (backup.js): a biblioteca num
+  // arquivo e, com a caixa Livros marcada, cada livro num seu. `nMusicas` é o
+  // mesmo `n` que o rótulo do botão conta (render/settings.js) — com toda fonte
+  // desmarcada saem só os livros, e não, como um `songIds` null faria, a
+  // biblioteca inteira. Os arquivos são montados antes do primeiro download
+  // (são referências aos blobs, não cópias): uma falha não deixa meio export
+  // na pasta de Downloads.
   async exportBackup() {
     const fontes = S.exportFontes;
     // As caixas de Settings SÃO o `partes` do arquivo, 'livros' inclusive: não
     // há mais nenhuma regra escondida decidindo se a estante viaja.
     const partes = S.exportPartes;
-    const sel = {
-      songIds: fontes?.length ? songIdsDasFontes(S.songs, fontes) : null,
-      listIds: S.exportListas ? null : new Set(),
-    };
-    const fileName = nomeDoExport(
-      recorteDeFontes(fontes, t('settings.export.fileMulti')),
-      stampDeHoje(),
+    const songIds = fontes === null ? null : songIdsDasFontes(S.songs, fontes);
+    const pedidos = arquivosDoExport({
       partes,
-      { cifras: t('share.word.cifras'), audio: t('share.word.audio'), livros: t('share.word.livros') },
-    );
-    toast(t('msg.backup.exporting'));
-    try { baixaArquivo(await exportLibrary({ ...sel, partes, fileName })); toast(t('msg.backup.exported')); }
-    catch (e) { toast(t('msg.backup.exportFailed', { error: e.message })); }
+      nMusicas: songIds ? songIds.size : S.songs.length,
+      temConteudo: partes.some((p) => p === 'cifra' || p === 'audio'),
+      books: S.books,
+      songIds,
+      listIds: S.exportListas ? null : new Set(),
+      recorte: recorteDeFontes(fontes, t('settings.export.fileMulti')),
+      stamp: stampDeHoje(),
+      palavras: { cifras: t('share.word.cifras'), audio: t('share.word.audio'), livros: t('share.word.livros') },
+    });
+    if (!pedidos.length) return;
+    const varios = pedidos.length > 1;
+    toast(varios ? t('msg.backup.exportingN', { n: pedidos.length }) : t('msg.backup.exporting'));
+    try {
+      const files = [];
+      for (const p of pedidos) files.push(await exportLibrary(p));
+      await baixaVarios(files);
+      toast(varios ? t('msg.backup.exportedN', { n: files.length }) : t('msg.backup.exported'));
+    } catch (e) { toast(t('msg.backup.exportFailed', { error: e.message })); }
   },
   toggleArtistMenu() { S.artistMenuOpen = !S.artistMenuOpen; update(); },
 
