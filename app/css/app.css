@@ -943,3 +943,45 @@ input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;bac
   .wc-preview{width:100%}
   .wc-cards,.wc-modes{grid-template-columns:1fr}
 }
+
+/* --- Painel de importação (render/importpanel.js) ---
+   Tela cheia, acima de tudo menos do toast: importar um backup grande leva
+   minutos, e o painel fica até a pessoa fechar — o resultado não some sozinho. */
+#import-panel{position:fixed;inset:0;z-index:90;background:var(--bg);overflow-y:auto;overscroll-behavior:contain;display:flex;justify-content:center;padding:max(28px,env(safe-area-inset-top)) 20px max(28px,env(safe-area-inset-bottom))}
+#import-panel[hidden]{display:none}
+body.importando{overflow:hidden}
+.imp{width:100%;max-width:640px;display:flex;flex-direction:column;gap:18px;margin:auto 0}
+.imp-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.imp-head-txt{min-width:0}
+.imp-title{margin:0;font-family:var(--f-title);font-weight:600;font-size:24px;line-height:1.25;color:var(--text)}
+.imp-sub{margin-top:6px;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+.imp-text{color:var(--muted);font-size:15px;line-height:1.5}
+.imp-tip{color:var(--muted);font-size:14px;line-height:1.5;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.imp-good{padding:12px 14px;border-radius:12px;background:var(--green-tint);color:var(--green);font-weight:600;font-size:15px}
+.imp-warn{padding:12px 14px;border-radius:12px;background:var(--red-tint);color:var(--text);font-size:14px;line-height:1.5;display:flex;flex-direction:column;gap:6px}
+.imp-tots{display:flex;flex-direction:column;gap:8px}
+.imp-tot{display:flex;justify-content:space-between;gap:12px;font-size:14px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.imp-tot .mut{color:var(--muted);font-weight:500}
+.imp-bar{position:relative;height:6px;border-radius:999px;background:var(--surface2);overflow:hidden}
+.imp-bar.big{height:10px}
+.imp-bar i{display:block;height:100%;background:var(--accent);border-radius:inherit;transition:width .3s ease}
+/* Sem tamanho para medir (o Drive baixando antes de entregar o arquivo), a barra
+   só diz "está andando" — um número aqui seria inventado. */
+.imp-bar.ind i{position:absolute;left:0;top:0;width:35%;animation:impInd 1.4s ease-in-out infinite}
+@keyframes impInd{from{left:-35%}to{left:100%}}
+@media (prefers-reduced-motion:reduce){.imp-bar.ind i{left:0;width:100%;animation:softpulse 2s ease-in-out infinite}}
+.imp-list{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden}
+.imp-row{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border-top:1px solid var(--border);font-size:15px}
+.imp-row:first-child{border-top:none}
+.imp-row.atual{flex-wrap:wrap}
+.imp-row.atual .imp-bar{flex:1 0 calc(100% - 30px);margin-left:30px}
+.imp-row .ic{width:18px;flex-shrink:0;text-align:center;font-weight:700;line-height:1.4}
+.imp-row .ic.ok{color:var(--green)}
+.imp-row .ic.err{color:var(--red)}
+.imp-row .ic.run{color:var(--accent);animation:softpulse 1.6s ease-in-out infinite}
+.imp-row .ic.wait{color:var(--muted2)}
+.imp-row .nm{flex:1;min-width:0;line-height:1.4;overflow-wrap:anywhere;color:var(--text)}
+.imp-row .nm .wait{color:var(--muted)}
+.imp-row .why{display:block;margin-top:4px;color:var(--muted);font-size:13px;line-height:1.45}
+.imp-row .sz{flex-shrink:0;color:var(--muted);font-size:13px;line-height:1.6;font-variant-numeric:tabular-nums;text-align:right}
+.imp-acts{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap}

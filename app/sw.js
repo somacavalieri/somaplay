@@ -49,6 +49,7 @@ const SHELL = [
   './js/render/books.js',
   './js/render/book.js',
   './js/render/welcome.js',
+  './js/render/importpanel.js',
   './fonts/sora-latin.woff2',
   './fonts/sora-latin-ext.woff2',
   './fonts/inter-latin.woff2',
