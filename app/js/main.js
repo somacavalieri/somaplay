@@ -27,8 +27,12 @@ import { renderAddEdit, newDraft, syncDraftFromDOM, commitDraft } from './render
 import { renderEstilo } from './render/estilo.js';
 import { renderSettings, fillStorageInfo } from './render/settings.js';
 import { renderChordbook } from './render/chordbookscreen.js';
-import { exportLibrary, entregaArquivo, baixaArquivo, importLibrary, recorteDeFontes, nomeDoExport,
-  stampDeHoje, lerManifest, avisosDeSubstituir, conflitosDeNotas } from './backup.js';
+import { exportLibrary, entregaArquivo, baixaArquivo, recorteDeFontes, nomeDoExport,
+  stampDeHoje } from './backup.js';
+import {
+  configuraImportador, iniciaImportacao, cancelaImportacao, fechaImportacao, confirmaTroca,
+  escolheDeNovo, retomaSeInterrompida, painelAberto,
+} from './importador.js';
 import { PARTES_TODAS } from './partes.js';
 import { buscaDemo } from './samples.js';
 import { openEditor, toggleBarre, tapCell, tapHead, setBase, suggestLabel, editorShape } from './render/chordeditor.js';
@@ -1073,7 +1077,9 @@ const actions = {
     carregandoDemo = true;
     try {
       toast(t('msg.demo.loading'));
-      await importarArquivo(await buscaDemo(), { merge: true, confirmar: false });
+      // Same engine and panel as any import; the panel closes by itself when
+      // it works — the result of the demo is the full library behind it.
+      await iniciaImportacao([await buscaDemo()], { modo: 'merge', confirmar: false, fecharAoTerminar: true });
     } catch (e) {
       // Offline e sem cache é o caso normal aqui, não um bug.
       toast(t('msg.demo.failed', { error: e.message }));
@@ -1096,6 +1102,13 @@ const actions = {
   // tela de boas-vindas não tem abas que denunciem o estado escondido.
   pickLivroHome() { document.getElementById('file-livro')?.click(); },
   abrirSomaplayHome() { S.importMode = 'merge'; document.getElementById('file-backup')?.click(); },
+
+  // o painel de importação (importador.js) — fica fora de #app, mas os botões
+  // dele passam por esta mesma delegação
+  impCancelar() { cancelaImportacao(); },
+  impFechar() { fechaImportacao(); },
+  impEscolher() { escolheDeNovo(); },
+  impSubstituir() { confirmaTroca(); },
 
   // dicionário de acordes
   goChordbook() { S.screen = 'chordbook'; S.chordEd = null; S.cbQuery = ''; S.cbFilter = null; S.cbAdding = false; update(); },
@@ -1293,72 +1306,21 @@ function revogarCapas() {
   S.capaURLs = {};
 }
 
-// O fluxo de importar um arquivo, sem o input: ler o cabeçalho, confirmar,
-// negociar as anotações, importar e reconciliar o que guardava grafia de fonte.
-// Três portas chamam isto — Configurações, "Abrir .somaplay" da home e "Carregar
-// demo" — e é por isso que a função não conhece nenhuma delas.
-//
-// `confirmar` é falso quando não há o que perder (biblioteca vazia) e quando a
-// pessoa já disse o que queria ao tocar em "Carregar demo": perguntar ali seria
-// pedir confirmação de um toque que acabou de acontecer.
-async function importarArquivo(f, { merge = false, confirmar = true } = {}) {
-  const total = S.songs.length;
-
-  // Só o cabeçalho — alguns KB, não o arquivo. Lido uma vez para os dois modos.
-  let manifest = null;
-  try { manifest = (await lerManifest(f)).manifest; }
-  catch (e) { toast(t('msg.backup.importFailed', { error: e.message })); return; }
-
-  // Um aparelho pode ser só uma estante de songbooks e não ter música nenhuma.
-  const temAlgoAPerder = total > 0 || S.books.length > 0;
-  if (merge) {
-    if (confirmar && !confirm(t('msg.backup.confirmMerge', { name: f.name }))) return;
-  } else if (temAlgoAPerder) {
-    const avisos = avisosDeSubstituir(manifest, { temListas: S.lists.length > 0, temLivros: S.books.length > 0 })
-      .map((k) => t(k)).join('\n');
-    const pergunta = t('msg.backup.confirmReplace', { name: f.name, count: total, song: total === 1 ? t('common.song') : t('common.songs') });
-    if (!confirm(avisos ? `${avisos}\n\n${pergunta}` : pergunta)) return;
-  }
-
-  // Só no merge há o que negociar (ver o comentário longo em importLibrary).
-  const conflitos = merge ? conflitosDeNotas(S.songs, manifest.songs, manifest.partes) : [];
-  const decisaoNotas = conflitos.length
-    ? (confirm(t('msg.notas.confirmReplace', { n: conflitos.length })) ? 'substituir' : 'manter')
-    : 'substituir';
-
-  toast(merge ? t('msg.backup.merging') : t('msg.backup.importing'));
-  try {
-    const res = await importLibrary(f, { merge, decisaoNotas, conflitosNotas: conflitos });
-    // A seleção de export guarda GRAFIAS de fonte, e a biblioteca acabou de
-    // mudar por baixo dela — nos dois modos.
-    S.exportFontes = null;
-    podarFonteFilter();
-    applyTheme();
-    update();
-    toast(merge
-      ? t('msg.backup.mergedDone', {
-          added: res.added,
-          newWord: t(res.added === 1 ? 'msg.backup.mergedNew' : 'msg.backup.mergedNewPlural'),
-          updated: res.updated,
-          updatedWord: t(res.updated === 1 ? 'msg.backup.mergedUpdated' : 'msg.backup.mergedUpdatedPlural'),
-        })
-      : t('msg.backup.importedDone', { artists: res.artists, songs: res.songs }));
-  } catch (e) { toast(t('msg.backup.importFailed', { error: e.message })); }
-}
-
 // O input existe em duas telas — Configurações e a tela de boas-vindas — e é
 // religado a cada render, como o de livro.
 function wireBackupInput() {
   const backup = document.getElementById('file-backup');
   if (!backup) return;
   backup.onchange = async () => {
-    const f = backup.files[0];
+    // Todos os arquivos escolhidos: a biblioteca e cada livro vêm em arquivos
+    // separados, e a fila (importador.js) os importa do menor para o maior.
+    const files = [...backup.files];
     backup.value = '';
-    if (!f) return;
+    if (!files.length) return;
     // Biblioteca vazia não tem o que perder: a pergunta do merge só existe para
     // quem já tem biblioteca.
-    await importarArquivo(f, {
-      merge: S.importMode === 'merge',
+    await iniciaImportacao(files, {
+      modo: S.importMode === 'merge' ? 'merge' : 'replace',
       confirmar: !primeiraVisita(S.songs, S.books),
     });
   };
@@ -1441,6 +1403,9 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  // Com o painel de importação aberto, a tela de baixo está inerte: nenhuma
+  // tecla deve mexer nela (Esc fecharia um menu que ninguém está vendo).
+  if (painelAberto()) return;
   if (e.key === 'Escape') {
     // A folha cobre a tela inteira — tem prioridade sobre qualquer coisa por
     // baixo dela.
@@ -1559,6 +1524,18 @@ window.addEventListener('offline', marcaRede);
 
 // ---------- boot ----------
 (async function boot() {
+  // O que uma importação faz quando termina: a seleção de export guarda GRAFIAS
+  // de fonte, e a biblioteca acabou de mudar por baixo dela — nos dois modos;
+  // os ajustes podem ter vindo no arquivo, e com eles o tema.
+  configuraImportador({
+    aoTerminar() {
+      S.exportFontes = null;
+      podarFonteFilter();
+      applyTheme();
+      update();
+    },
+    toast,
+  });
   try {
     await initState();
   } catch (e) {
@@ -1576,6 +1553,9 @@ window.addEventListener('offline', marcaRede);
   }
   S.online = navigator.onLine;
   update();
+  // Uma importação que o app fechou no meio volta como painel; uma que terminou
+  // e não foi dispensada só deixa os blobs soltos dela, que saem em silêncio.
+  retomaSeInterrompida();
   manageWakeLock();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});

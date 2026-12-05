@@ -1,5 +1,5 @@
 /* Soma_play — Service Worker: shell precache + cache-first (offline total) */
-const VERSION = 'somaplay-0.20.0';
+const VERSION = 'somaplay-0.21.0';
 const SHELL = [
   './',
   './index.html',
@@ -20,6 +20,7 @@ const SHELL = [
   './js/merge.js',
   './js/partes.js',
   './js/importacao.js',
+  './js/importador.js',
   './js/anotacoes.js',
   './js/icons.js',
   './js/initials.js',

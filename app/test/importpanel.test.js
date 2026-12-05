@@ -91,3 +91,57 @@ test('a replace about to swap asks, with the warnings of the whole set', () => {
   assert.ok(html.includes('data-a="impSubstituir"'));
   assert.ok(html.includes('data-a="impFechar"'));
 });
+
+test('a swap that went through and failed after it never says the old library is intact', () => {
+  const html = renderPainelImportacao(sessao({
+    modo: 'replace', fase: 'fim', fim: AGORA,
+    arquivos: [arq('a.somaplay', 'pronto')],
+    erroTroca: { codigo: 'posTroca', params: { msg: 'boom' } },
+  }), AGORA);
+  assert.ok(!html.includes('Sua biblioteca continua exatamente como estava'));
+  assert.ok(html.includes('Biblioteca substituída'));
+  assert.ok(html.includes('boom'));
+});
+
+test('a swap that failed before anything changed says so', () => {
+  const html = renderPainelImportacao(sessao({
+    modo: 'replace', fase: 'fim', fim: AGORA,
+    arquivos: [arq('a.somaplay', 'pronto')],
+    erroTroca: { codigo: 'espaco', params: {} },
+  }), AGORA);
+  assert.ok(html.includes('Sua biblioteca continua exatamente como estava'));
+  assert.ok(html.includes('Falta espaço'));
+});
+
+test('once the file is here, checking what this device already has is not "waiting on Drive"', () => {
+  const html = renderPainelImportacao(sessao({ arquivos: [arq('a.somaplay', 'conferindo')], lendoDesde: null }), AGORA);
+  assert.ok(!html.includes('Esperando o arquivo'));
+  assert.ok(html.includes('conferindo o que já está aqui'));
+  assert.ok(html.includes('data-a="impCancelar"'));
+});
+
+test('one book already here is singular', () => {
+  const html = renderPainelImportacao(sessao({
+    fase: 'fim', fim: AGORA, arquivos: [arq('livro.somaplay', 'pronto')],
+    resultado: { novas: 0, atualizadas: 0, livrosNovos: 1, livrosJa: 1, listas: 0 },
+  }), AGORA);
+  assert.ok(html.includes('1 já estava aqui'));
+  assert.ok(!html.includes('1 já estavam aqui'));
+});
+
+test('a file of books only does not report zero songs', () => {
+  const html = renderPainelImportacao(sessao({
+    fase: 'fim', fim: AGORA, arquivos: [arq('livro.somaplay', 'pronto')],
+    resultado: { novas: 0, atualizadas: 0, livrosNovos: 1, livrosJa: 0, listas: 0 },
+  }), AGORA);
+  assert.ok(!html.includes('Músicas'));
+  assert.ok(html.includes('Livros'));
+});
+
+test('a file that brought nothing still says how many songs it brought', () => {
+  const html = renderPainelImportacao(sessao({
+    fase: 'fim', fim: AGORA, arquivos: [arq('vazio.somaplay', 'pronto')],
+    resultado: { novas: 0, atualizadas: 0, livrosNovos: 0, livrosJa: 0, listas: 0 },
+  }), AGORA);
+  assert.ok(html.includes('Músicas'));
+});

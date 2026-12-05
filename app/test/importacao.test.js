@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import {
   chaveDoArquivo, ordenaFila, verificaInteiro, blobsQueFaltam, cabeNoEspaco,
   ErroImportacao, classificaErro, uneManifestos, leRegistro, planoDoExport, posicoesDosBlobs,
+  casaEscolhidos, arquivosDoRegistro, registroDe, somaResultado,
 } from '../js/importacao.js';
 import { lerManifest, blobsSoltos } from '../js/backup.js';
 import { PARTES_TODAS } from '../js/partes.js';
@@ -215,4 +216,92 @@ test('blobsSoltos: only ids that no song and no book uses are loose', () => {
   const songs = [{ cifra: { imagens: [{ blobId: 'a' }] }, stems: [{ blobId: 's' }], full: [] }];
   const books = [{ blobId: 'p', capaBlobId: 'c' }];
   assert.deepEqual(blobsSoltos(['a', 'b', 's', 'p', 'c', 'z'], songs, books), ['b', 'z']);
+});
+
+// ---- the session: what a re-pick means, what survives a closed app ----
+
+const entrada = (nome, tamanho, estado, extra = {}) =>
+  ({ chave: `${nome}|${tamanho}`, nome, tamanho, estado, erro: null, feitos: 0, total: 0, ...extra });
+
+test('casaEscolhidos: a file that is already in is never imported twice', () => {
+  const { arquivos, fila } = casaEscolhidos([entrada('a', 10, 'pronto')], [f('a', 10)]);
+  assert.equal(fila.length, 0);
+  assert.equal(arquivos[0].estado, 'pronto');
+});
+
+test('casaEscolhidos: a failed file picked again starts over, without its old error', () => {
+  const antes = [entrada('a', 10, 'pronto'), entrada('b', 20, 'falhou', { erro: { codigo: 'leitura', params: {} }, feitos: 5, total: 20 })];
+  const { arquivos, fila } = casaEscolhidos(antes, [f('a', 10), f('b', 20)]);
+  assert.deepEqual(fila.map((x) => x.chave), ['b|20']);
+  const b = arquivos.find((a) => a.nome === 'b');
+  assert.equal(b.estado, 'esperando');
+  assert.equal(b.erro, null);
+  assert.equal(b.feitos, 0);
+  assert.equal(antes[1].estado, 'falhou', 'the session it was given is not mutated');
+});
+
+test('casaEscolhidos: the same name with another size is that file downloaded again', () => {
+  const antes = [entrada('livro.somaplay', 180, 'falhou', { erro: { codigo: 'incompleto', params: {} } })];
+  const { arquivos, fila } = casaEscolhidos(antes, [f('livro.somaplay', 301)]);
+  assert.equal(arquivos.length, 1);
+  assert.equal(arquivos[0].chave, 'livro.somaplay|301');
+  assert.equal(arquivos[0].tamanho, 301);
+  assert.deepEqual(fila.map((x) => x.chave), ['livro.somaplay|301']);
+});
+
+test('casaEscolhidos: a file the session did not know joins it, and the queue is smallest first', () => {
+  const { arquivos, fila } = casaEscolhidos([entrada('a', 10, 'falhou')], [f('novo', 50), f('a', 10)]);
+  assert.deepEqual(arquivos.map((a) => a.nome), ['a', 'novo']);
+  assert.deepEqual(fila.map((x) => x.chave), ['a|10', 'novo|50']);
+  assert.equal(fila[1].file.name, 'novo');
+});
+
+test('casaEscolhidos: starting from nothing, every picked file is queued once', () => {
+  const { arquivos, fila } = casaEscolhidos([], [f('b', 20), f('a', 10), f('a', 10)]);
+  assert.deepEqual(arquivos.map((a) => a.nome), ['a', 'b']);
+  assert.equal(fila.length, 2);
+});
+
+test('arquivosDoRegistro: after a closed app, a merge keeps what got in', () => {
+  const r = { modo: 'merge', arquivos: [
+    { chave: 'a|10', nome: 'a', tamanho: 10, estado: 'pronto' },
+    { chave: 'b|20', nome: 'b', tamanho: 20, estado: 'copiando' },
+  ], blobs: [] };
+  assert.deepEqual(arquivosDoRegistro(r).map((a) => a.estado), ['pronto', 'esperando']);
+});
+
+test('arquivosDoRegistro: a replace starts every file over — its manifests died with the page', () => {
+  const r = { modo: 'replace', arquivos: [
+    { chave: 'a|10', nome: 'a', tamanho: 10, estado: 'pronto' },
+    { chave: 'b|20', nome: 'b', tamanho: 20, estado: 'falhou' },
+  ], blobs: [] };
+  const arquivos = arquivosDoRegistro(r);
+  assert.deepEqual(arquivos.map((a) => a.estado), ['esperando', 'esperando']);
+  assert.deepEqual(arquivos[0], { chave: 'a|10', nome: 'a', tamanho: 10, estado: 'esperando', erro: null, feitos: 0, total: 0 });
+});
+
+test('registroDe: only what survives a reload is written, and it reads back', () => {
+  const s = {
+    id: 's1', modo: 'replace', fase: 'rodando', blobs: new Set(['x', 'y']),
+    arquivos: [entrada('a', 10, 'copiando', { feitos: 3, total: 10, erro: null })],
+  };
+  const r = registroDe(s, 1234);
+  assert.deepEqual(r, {
+    id: 's1', modo: 'replace', quando: 1234, emAndamento: true,
+    arquivos: [{ chave: 'a|10', nome: 'a', tamanho: 10, estado: 'copiando' }], blobs: ['x', 'y'],
+  });
+  assert.deepEqual(leRegistro(JSON.stringify(r)), r);
+});
+
+test('registroDe: a session waiting to swap is still in progress; a finished one is not', () => {
+  const base = { id: 's', modo: 'merge', blobs: new Set(), arquivos: [] };
+  assert.equal(registroDe({ ...base, fase: 'confirmar-troca' }, 0).emAndamento, true);
+  assert.equal(registroDe({ ...base, fase: 'interrompida' }, 0).emAndamento, true);
+  assert.equal(registroDe({ ...base, fase: 'fim' }, 0).emAndamento, false);
+});
+
+test('somaResultado: each merged file adds to what the panel reports', () => {
+  let r = somaResultado(null, { added: 2, updated: 5, booksAdded: 0, booksJa: 0, lists: 3, songs: 7 });
+  r = somaResultado(r, { added: 0, updated: 0, booksAdded: 1, booksJa: 2, lists: 0, songs: 0 });
+  assert.deepEqual(r, { novas: 2, atualizadas: 5, livrosNovos: 1, livrosJa: 2, listas: 3 });
 });

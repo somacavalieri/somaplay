@@ -32,6 +32,45 @@ Two rules keep the number honest:
 
 Nothing yet.
 
+## [0.21.0] - 2026-12-05
+
+### Added
+
+- **Several `.somaplay` files in one import.** The picker in Settings and on the
+  first screen takes many files at once. They run as a queue, smallest first:
+  if the 301 MB book is the one that fails, everything else is already in.
+- **A full-screen import panel that stays until you close it.** It shows each
+  file being read, checked, copied and written, with totals in files and MB.
+  While the first byte has not arrived it says so — a file in Google Drive is
+  downloaded before the app sees any of it — and after 20 seconds it suggests
+  downloading the file with the Drive app and importing it from Downloads. At
+  the end it shows what came in (new and updated songs, new books and books
+  already here), what failed and why, in words a person can act on. A 2.6 s
+  toast used to be the whole feedback of a minutes-long import.
+- **Picking a failed file again continues where it stopped.** A blob already on
+  this device with the same id and size is not copied again — which also keeps
+  a book the tablet already has from being copied a second time.
+- **An import cut short by a closed app is reported** the next time the app
+  opens, with what got in and what is missing.
+
+### Changed
+
+- **"Substituir tudo" no longer deletes before it writes.** The chosen files
+  count as one backup: everything is copied first, and the library is swapped
+  in a single IndexedDB transaction only when every file has arrived. On any
+  failure the old library stays exactly as it was. What the set does not bring
+  is asked at the moment of the swap, with everything copied and nothing
+  deleted.
+- Before anything of a file is written, the app checks that the file is whole
+  (a download or upload that stopped early leaves it shorter than its own
+  header says) and that there is room for the bytes still missing.
+- Blobs are copied as a stream, so a 300 MB book shows progress and can be
+  cancelled mid-copy; a merge writes each file in one transaction instead of
+  one per song.
+- The screen stays on during an import, and leaving the page asks first.
+
+  Precache: SHELL ~0.89 MB + VENDOR ~4.68 MB = ~5.57 MB.
+
 ## [0.20.0] - 2026-09-12
 
 ### Added

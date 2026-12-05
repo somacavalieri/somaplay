@@ -104,7 +104,7 @@ export function renderSettings() {
 
       </div>
     </div>
-    <input type="file" id="file-backup" accept=".somaplay" hidden>
+    <input type="file" id="file-backup" accept=".somaplay" multiple hidden>
   </div>`;
 }
 

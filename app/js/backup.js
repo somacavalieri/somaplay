@@ -321,6 +321,18 @@ export async function gravaMerge(manifest, agora) {
 // geral de blobs do app: é o que o wipe() fazia ANTES de gravar, feito depois.
 export async function trocaBiblioteca(uniao) {
   await DB.replaceLibrary(uniao);
+  // Daqui para baixo a troca JÁ aconteceu. Uma falha agora não pode chegar ao
+  // painel como as outras — ele diria "sua biblioteca continua como estava",
+  // e ela não continua. `posTroca` é o código que separa os dois casos.
+  try {
+    await depoisDaTroca(uniao);
+  } catch (e) {
+    throw new ErroImportacao('posTroca', { msg: (e && e.message) || String(e) });
+  }
+  return { artists: S.artists.length, songs: S.songs.length, lists: S.lists.length, books: S.books.length };
+}
+
+async function depoisDaTroca(uniao) {
   if (uniao.temCifra) await replaceChordbook(uniao.chordbook || []);
   if (uniao.temPessoal && uniao.settings) {
     // lang/notação são preferências do aparelho: não viajam entre bibliotecas
@@ -330,7 +342,6 @@ export async function trocaBiblioteca(uniao) {
   }
   await recarregaEstado();
   await DB.apagaBlobsFora(new Set([...blobIdsDasMusicas(S.songs), ...blobIdsDosLivros(S.books)]));
-  return { artists: S.artists.length, songs: S.songs.length, lists: S.lists.length, books: S.books.length };
 }
 
 // Recarrega o estado do IndexedDB — a mesma leitura do boot, nos dois modos.

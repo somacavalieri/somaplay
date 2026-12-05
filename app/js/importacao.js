@@ -154,3 +154,72 @@ export function planoDoExport({ partes, nMusicas, temConteudo, books }) {
     livros: (partes || []).includes('livros') ? (books || []) : [],
   };
 }
+
+// ---- the session ----
+
+function novaEntrada(file) {
+  return { chave: chaveDoArquivo(file), nome: file.name, tamanho: file.size, estado: 'esperando', erro: null, feitos: 0, total: 0 };
+}
+
+// Files picked to start or continue a session, matched against the files the
+// session already knows. One that is in never enters twice; one that failed or
+// never ran starts over; one whose name matches an unfinished entry but whose
+// size changed is that file downloaded again — the usual cure for "incomplete"
+// — and takes that entry's place; anything else joins the session. Returns the
+// new list and the queue to run, smallest first. The list it is given is not
+// touched: the runner swaps it in one assignment.
+export function casaEscolhidos(arquivos, files) {
+  const lista = (arquivos || []).map((a) => ({ ...a }));
+  const fila = [];
+  for (const file of ordenaFila(files)) {
+    const chave = chaveDoArquivo(file);
+    let i = lista.findIndex((a) => a.chave === chave);
+    if (i < 0) i = lista.findIndex((a) => a.nome === file.name && a.estado !== 'pronto');
+    if (i >= 0 && lista[i].estado === 'pronto') continue;
+    if (i >= 0) lista[i] = novaEntrada(file);
+    else lista.push(novaEntrada(file));
+    fila.push({ chave, file });
+  }
+  return { arquivos: lista, fila };
+}
+
+// What a session looks like after the app closed in the middle of it. The files
+// are known by name and size only: the File objects died with the page, and so
+// did the manifests that "Substituir tudo" keeps until the swap — so a replace
+// starts every file over (their blobs are still here and will be skipped), and
+// only a merge, whose files went into the library one by one, keeps what got in.
+export function arquivosDoRegistro(r) {
+  return ((r && r.arquivos) || []).map((a) => ({
+    chave: a.chave, nome: a.nome, tamanho: a.tamanho,
+    estado: r.modo === 'merge' && a.estado === 'pronto' ? 'pronto' : 'esperando',
+    erro: null, feitos: 0, total: 0,
+  }));
+}
+
+// The part of a session that survives a reload, for localStorage. `quando` is
+// the moment of the last write, which is as close as the app can get to "when
+// it stopped". A session that ended is no longer in progress: the next open
+// cleans up after it in silence instead of showing the panel.
+export function registroDe(s, agora) {
+  return {
+    id: s.id,
+    modo: s.modo,
+    quando: agora,
+    emAndamento: s.fase !== 'fim',
+    arquivos: s.arquivos.map(({ chave, nome, tamanho, estado }) => ({ chave, nome, tamanho, estado })),
+    blobs: [...s.blobs],
+  };
+}
+
+// The merge result of one more file, added to what the panel reports. The
+// engine speaks mergePlan's names; the panel speaks its copy's.
+export function somaResultado(acc, res) {
+  const a = acc || { novas: 0, atualizadas: 0, livrosNovos: 0, livrosJa: 0, listas: 0 };
+  return {
+    novas: a.novas + (res.added || 0),
+    atualizadas: a.atualizadas + (res.updated || 0),
+    livrosNovos: a.livrosNovos + (res.booksAdded || 0),
+    livrosJa: a.livrosJa + (res.booksJa || 0),
+    listas: a.listas + (res.lists || 0),
+  };
+}

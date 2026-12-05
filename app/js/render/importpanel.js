@@ -15,7 +15,7 @@ import { formataTamanho } from './sharesheet.js';
 // tablet; much longer leaves someone on a bad connection staring at nothing.
 export const DICA_DRIVE_MS = 20000;
 
-const ATIVOS = new Set(['lendo', 'copiando', 'gravando']);
+const ATIVOS = new Set(['lendo', 'conferindo', 'copiando', 'gravando']);
 const FALHOU = new Set(['falhou', 'cancelado']);
 
 // Counts are written plain, like every other count in the app's messages.
@@ -41,6 +41,7 @@ function mensagemDeErro(erro) {
     case 'naoSomaplay': return t('msg.backup.notASomaplayFile');
     case 'invalido': return t('msg.backup.invalidBackup');
     case 'cancelado': return t('imp.erro.cancelado');
+    case 'posTroca': return t('imp.erro.posTroca', { msg: esc(p.msg || '') });
     default: return t('imp.erro.outro', { msg: esc(p.msg || '') });
   }
 }
@@ -80,6 +81,7 @@ function linhaArquivo(a) {
   if (a.estado === 'pronto') return linha({ ic: '✓', cls: 'ok', nome, sz });
   if (FALHOU.has(a.estado)) return linha({ ic: '✕', cls: 'err', nome, why: mensagemDeErro(a.erro), sz });
   if (a.estado === 'lendo') return linha({ ic: '●', cls: 'run', nome: `<b>${nome}</b>`, why: t('imp.row.lendo'), sz });
+  if (a.estado === 'conferindo') return linha({ ic: '●', cls: 'run', nome: `<b>${nome}</b>`, why: t('imp.row.conferindo'), sz });
   if (a.estado === 'gravando') return linha({ ic: '●', cls: 'run', nome: `<b>${nome}</b>`, why: t('imp.row.gravando'), sz });
   if (a.estado === 'copiando') {
     return linha({
@@ -135,16 +137,22 @@ function cabeca(titulo, sub, direita = '') {
 function resultadoMerge(r) {
   if (!r) return '';
   const ok = (nome, sz) => linha({ ic: '✓', cls: 'ok', nome, sz });
-  const rows = [ok(t('imp.res.musicas'), t('imp.res.musicasVal', {
-    novas: num(r.novas), novaWord: t(r.novas === 1 ? 'msg.backup.mergedNew' : 'msg.backup.mergedNewPlural'),
-    atualizadas: num(r.atualizadas), atualizadaWord: t(r.atualizadas === 1 ? 'msg.backup.mergedUpdated' : 'msg.backup.mergedUpdatedPlural'),
-  }))];
+  const rows = [];
   if ((r.livrosNovos || 0) + (r.livrosJa || 0) > 0) {
     rows.push(ok(t('imp.res.livros'), t('imp.res.livrosVal', {
-      novos: num(r.livrosNovos), novoWord: t(r.livrosNovos === 1 ? 'imp.word.novo' : 'imp.word.novos'), ja: num(r.livrosJa),
+      novos: num(r.livrosNovos), novoWord: t(r.livrosNovos === 1 ? 'imp.word.novo' : 'imp.word.novos'),
+      ja: num(r.livrosJa), jaWord: t(r.livrosJa === 1 ? 'imp.word.jaEstava' : 'imp.word.jaEstavam'),
     })));
   }
   if (r.listas) rows.push(ok(t('imp.res.listas'), num(r.listas)));
+  // A file of books only brings no song, and "+0 new · 0 updated" would be
+  // the loudest line on the screen. The songs line stays when it is all there is.
+  if ((r.novas || 0) + (r.atualizadas || 0) > 0 || !rows.length) {
+    rows.unshift(ok(t('imp.res.musicas'), t('imp.res.musicasVal', {
+      novas: num(r.novas), novaWord: t(r.novas === 1 ? 'msg.backup.mergedNew' : 'msg.backup.mergedNewPlural'),
+      atualizadas: num(r.atualizadas), atualizadaWord: t(r.atualizadas === 1 ? 'msg.backup.mergedUpdated' : 'msg.backup.mergedUpdatedPlural'),
+    })));
+  }
   return `<div class="imp-list">${rows.join('')}</div>`;
 }
 
@@ -199,6 +207,12 @@ function painelFim(s) {
   if (s.modo === 'replace') {
     if (!falhas.length && !s.erroTroca) {
       return cabeca(t('imp.title.substituida'), `${modo} · ${duracao}`) + resultadoTroca(s.resultado) + acoes(fechar);
+    }
+    // posTroca: the four collections were already swapped when it failed, so
+    // "your library is as it was" would be the one false sentence on screen.
+    if (s.erroTroca && s.erroTroca.codigo === 'posTroca') {
+      return cabeca(t('imp.title.substituida'), `${modo} · ${duracao}`)
+        + `<div class="imp-warn">${mensagemDeErro(s.erroTroca)}</div>` + acoes(fechar);
     }
     if (s.erroTroca) {
       return cabeca(t('imp.title.naoSubstituida'), `${modo} · ${duracao}`) + intacta
