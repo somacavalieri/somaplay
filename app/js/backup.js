@@ -6,7 +6,8 @@ import { S, blobIdsDasMusicas } from './state.js';
 import { mergePlan } from './merge.js';
 import { chordbookRecords, replaceChordbook, mergeChordbookRecords } from './chordbook.js';
 import { t } from './i18n.js';
-import { PARTES_TODAS, normalizaPartes, podaPorPartes, fundeMusica } from './partes.js';
+import { PARTES_TODAS, normalizaPartes, podaPorPartes } from './partes.js';
+import { ErroImportacao, posicoesDosBlobs } from './importacao.js';
 import { blobIdsDosLivros } from './books.js';
 import { limpaHTML } from './anotacoes.js';
 
@@ -151,14 +152,19 @@ export async function entregaArquivo(file) {
 // Lê só o cabeçalho: magic + tamanho + JSON. O import precisa disso, e o
 // diálogo de confirmação do "Substituir tudo" vai precisar do mesmo
 // cabeçalho, por isso a função existe sozinha.
+//
+// Os erros saem com CÓDIGO (ErroImportacao), não com texto traduzido: quem
+// mostra é o painel, e é ele que decide a frase. Um JSON que não parseia é
+// "backup inválido" — antes ele vazava como SyntaxError cru para a tela.
 export async function lerManifest(file) {
   const headProbe = await file.slice(0, MAGIC.length + 11).text();
-  if (!headProbe.startsWith(MAGIC)) throw new Error(t('msg.backup.notASomaplayFile'));
+  if (!headProbe.startsWith(MAGIC)) throw new ErroImportacao('naoSomaplay');
   const jsonLen = parseInt(headProbe.slice(MAGIC.length, MAGIC.length + 10), 10);
   const jsonStart = MAGIC.length + 11;
   const json = await file.slice(jsonStart, jsonStart + jsonLen).text();
-  const manifest = JSON.parse(json);
-  if (!manifest.songs || !manifest.artists) throw new Error(t('msg.backup.invalidBackup'));
+  let manifest;
+  try { manifest = JSON.parse(json); } catch (e) { throw new ErroImportacao('invalido'); }
+  if (!manifest || !manifest.songs || !manifest.artists) throw new ErroImportacao('invalido');
   return { manifest, blobsStart: jsonStart + jsonLen };
 }
 
@@ -178,9 +184,12 @@ export async function lerManifest(file) {
 // createdAt, sem ajustes e sem lista nenhuma seria a biblioteca depois.
 //
 // Um `partes` que não é array vem de arquivo corrompido ou feito à mão, e
-// normalizaPartes o lê como completo — a mesma leitura de importLibrary. A
-// guarda mora aqui, e não em quem chama, para a função ser total: ela roda ANTES
-// do try do diálogo.
+// normalizaPartes o lê como completo — a mesma leitura do resto da importação.
+// A guarda mora aqui, e não em quem chama, para a função ser total.
+//
+// No "Substituir tudo" de vários arquivos quem chama passa a UNIÃO deles
+// (uneManifestos), no momento da troca: é o conjunto que substitui, não cada
+// arquivo — um arquivo de livro sozinho não traz cifra, mas o conjunto traz.
 export function avisosDeSubstituir({ partes, lists, books } = {}, { temListas = false, temLivros = false } = {}) {
   const ps = normalizaPartes(partes);
   const out = [];
@@ -218,15 +227,13 @@ export function avisosDeSubstituir({ partes, lists, books } = {}, { temListas = 
 // A anotação é o único campo que o merge sobrescreve e que foi digitado à mão.
 // Sem anotação de um dos lados, ou com as duas iguais, não há o que perguntar.
 //
-// Pura e chamada pelo chamador, como avisosDeSubstituir: perguntar de dentro de
-// importLibrary seria tarde demais no modo substituir, onde o DB.wipe() já
-// aconteceu.
+// Pura e chamada pelo chamador, como avisosDeSubstituir.
 //
-// Na prática só faz sentido perguntar no MERGE — no substituir o aparelho
-// inteiro é apagado antes de gravar (DB.wipe()), então "manter a minha" não
-// tem onde pousar; ali o aviso certo é avisosDeSubstituir, não esta pergunta
-// por música. A função continua total e sem saber de modo, de propósito: quem
-// decide se pergunta é o chamador (main.js), não ela.
+// Na prática só faz sentido perguntar no MERGE — no substituir a biblioteca
+// inteira é trocada pela do conjunto, então "manter a minha" não tem onde
+// pousar; ali o aviso certo é avisosDeSubstituir, não esta pergunta por música.
+// A função continua total e sem saber de modo, de propósito: quem decide se
+// pergunta é o chamador (importador.js), não ela.
 export function conflitosDeNotas(atuais, doArquivo, partes) {
   if (!normalizaPartes(partes).includes('anotacoes')) return [];
   const mapa = new Map((atuais || []).map((s) => [s.id, s]));
@@ -240,11 +247,11 @@ export function conflitosDeNotas(atuais, doArquivo, partes) {
 
 // "Manter as minhas" só vale para as músicas onde os dois lados de fato
 // colidem — `conflitosNotas` é a lista exata que conflitosDeNotas() já
-// calculou, no chamador, ANTES do import começar. Apagar de TODO
+// calculou, no chamador, antes de gravar o arquivo. Apagar de TODO
 // `songs` trataria um arquivo de 10 músicas, com 1 em conflito, como se as
 // 10 tivessem colidido: a resposta "manter a minha" apagaria a anotação das
-// outras 9, que nem apareceram na pergunta. Extraída (em vez de inline em
-// importLibrary) para ficar testável sem DOMParser nem IndexedDB.
+// outras 9, que nem apareceram na pergunta. Pura para ficar testável sem
+// DOMParser nem IndexedDB.
 export function aplicaDecisaoNotas(songs, decisaoNotas, conflitosNotas) {
   if (decisaoNotas !== 'manter') return;
   const emConflito = new Set(conflitosNotas);
@@ -253,95 +260,109 @@ export function aplicaDecisaoNotas(songs, decisaoNotas, conflitosNotas) {
   }
 }
 
-export async function importLibrary(file, { merge = false, decisaoNotas = 'substituir', conflitosNotas = [] } = {}) {
-  const { manifest, blobsStart } = await lerManifest(file);
-  // Um arquivo corrompido ou feito à mão pode trazer `partes` que não é array —
-  // e sem essa guarda o `.includes` mais abaixo lançaria DEPOIS do DB.wipe() no
-  // modo substituir. Tratar como "completo" é a mesma regra de "partes ausente".
-  const partes = normalizaPartes(manifest.partes);
+// ---------- o motor da importação ----------
+// Quem orquestra a fila, o painel e as perguntas é importador.js; daqui saem as
+// peças que tocam o disco. Design: docs/superpowers/specs/2026-12-05-importacao-robusta-design.md
 
-  // Antes de qualquer gravação: daqui para baixo a anotação do arquivo já é
-  // confiável, nos dois modos. O .somaplay chegou de fora (WhatsApp, outro
-  // aparelho) e o campo vai direto para um innerHTML — sem isso um arquivo
-  // malicioso ou só malformado escreveria HTML cru na biblioteca.
+// Antes de qualquer gravação: o .somaplay chegou de fora (WhatsApp, outro
+// aparelho) e a anotação vai direto para um innerHTML — sem isto um arquivo
+// malicioso ou só malformado escreveria HTML cru na biblioteca. Vale nos dois
+// modos, e por isso roda logo depois de ler o cabeçalho.
+export function preparaManifesto(manifest) {
   for (const s of manifest.songs || []) {
     if (s.anotacoes) s.anotacoes = limpaHTML(s.anotacoes);
   }
-  // "Manter as minhas": apaga o campo do ARQUIVO em memória, e não de `partes`.
-  // Tirar 'anotacoes' de `partes` não bastaria: um `partes` de 4 itens menos
-  // 'anotacoes' vira exatamente PARTES_LEGADO, e fundeMusica trata
-  // PARTES_LEGADO como "arquivo legado completo" (partes.js) — o
-  // Object.assign daquele atalho copiaria a anotação de qualquer jeito,
-  // porque ele copia a partir do objeto, não da lista de partes. Apagar a
-  // chave é imune a esse atalho, porque ambos os caminhos de fundeMusica só
-  // tocam num campo que existe no objeto de origem.
-  //
-  // Isto SÓ preserva a anotação local no MERGE. No substituir, `atual` chega
-  // `null` em fundeMusica (a linha do DB.wipe() logo abaixo já rodou por
-  // baixo, e a chamada de replace usa `fundeMusica(null, s, partes, agora)`)
-  // — não há registro local para a anotação apagada "voltar a valer", então
-  // apagar a chave ali só faria a anotação sumir, não mantê-la. main.js sabe
-  // disso e só passa `decisaoNotas: 'manter'` quando `merge` é true; no
-  // substituir o aviso é outro (avisosDeSubstituir → replaceNoAnotacoes),
-  // dado ANTES da troca, porque depois do wipe já é tarde para perguntar.
-  aplicaDecisaoNotas(manifest.songs, decisaoNotas, conflitosNotas);
+  return manifest;
+}
 
-  // Um relógio só para o import inteiro: uma música que chega sem `createdAt`
-  // (todo compartilhamento, porque a data é `pessoal`) nasce com a data de hoje,
-  // e o repertório inteiro entra JUNTO no topo de Recentes.
-  const agora = Date.now();
+// O que já está neste aparelho, blob a blob: id → tamanho (null quando não dá
+// para saber — o fallback IndexedDB não mede sem carregar o blob inteiro).
+export async function presencaDosBlobs(blobs) {
+  const presentes = new Map();
+  for (const b of blobs || []) presentes.set(b.id, await DB.blobSize(b.id));
+  return presentes;
+}
 
-  // Substituir apaga tudo antes; merge preserva a biblioteca (upsert por id).
-  if (!merge) await DB.wipe();
-
-  // blobs — upsert por id nos dois modos
-  let off = blobsStart;
-  for (const meta of manifest.blobs || []) {
-    const chunk = file.slice(off, off + meta.size, meta.type);
-    await DB.saveBlob(meta.id, chunk);
-    off += meta.size;
+// Copia, em ordem, os blobs de `faltam`; os outros já estão aqui e só são
+// pulados. A ordem do arquivo é a ordem de leitura mais gentil com um provedor
+// de conteúdo (o Drive no Android): nada de ir e voltar no arquivo.
+export async function copiaBlobs(file, blobsStart, blobs, faltam, { aoAvancar = null, aoGravar = null, sinal = null } = {}) {
+  for (const p of posicoesDosBlobs(blobsStart, blobs)) {
+    if (!faltam.has(p.id)) continue;
+    await DB.saveBlobStream(p.id, file.slice(p.inicio, p.fim, p.type), { aoAvancar, sinal });
+    if (aoGravar) aoGravar(p.id);
   }
+}
 
-  let result;
-  if (merge) {
-    const plan = mergePlan({ artists: S.artists, songs: S.songs, lists: S.lists, books: S.books }, manifest, agora);
-    for (const a of plan.artists) await DB.putArtist(a);
-    for (const s of plan.songs) await DB.putSong(s);
-    for (const l of plan.lists) await DB.putList(l);
-    for (const b of plan.books) await DB.putBook(b);
-    // Ausência não é deleção, também aqui: um pacote só de áudio não fala do
-    // dicionário, e não pode encostar nele.
-    if (partes.includes('cifra')) await mergeChordbookRecords(manifest.chordbook || []);
-    result = { added: plan.added, updated: plan.updated };
-  } else {
-    for (const a of manifest.artists) await DB.putArtist(a);
-    // Mesmo no modo espelho a música precisa sair com a invariante da cifra —
-    // um arquivo só de áudio criaria registros sem o objeto que todo render
-    // assume que existe.
-    for (const s of manifest.songs) await DB.putSong(fundeMusica(null, s, partes, agora));
-    for (const l of manifest.lists || []) await DB.putList(l);
-    // Ausência não é deleção, também aqui: um arquivo que não fala de livro
-    // não pode gravar `manifest.books` por acidente — o mesmo guard que
-    // `cifra` e `pessoal` já têm logo abaixo.
-    if (partes.includes('livros')) for (const b of manifest.books || []) await DB.putBook(b);
-    if (partes.includes('pessoal') && manifest.settings) {
-      // lang/notação são preferências do aparelho: não viajam entre bibliotecas
-      const { lang, chordNotation, chordNotationTouched, ...rest } = manifest.settings;
-      S.settings = { ...S.settings, ...rest };
-      await DB.saveSettings(S.settings);
-    }
-    if (partes.includes('cifra')) await replaceChordbook(manifest.chordbook || []);
-    result = { artists: manifest.artists.length, songs: manifest.songs.length };
+// O merge de UM arquivo, gravado numa transação só. A música que vai para o
+// disco é a FUNDIDA (mergePlan → fundeMusica): é isso que mantém o áudio e as
+// favoritas de quem recebe. Ausência não é deleção, também no dicionário.
+export async function gravaMerge(manifest, agora) {
+  const partes = normalizaPartes(manifest.partes);
+  const plan = mergePlan({ artists: S.artists, songs: S.songs, lists: S.lists, books: S.books }, manifest, agora);
+  await DB.putRegistros({ artists: plan.artists, songs: plan.songs, lists: plan.lists, books: plan.books });
+  if (partes.includes('cifra')) await mergeChordbookRecords(manifest.chordbook || []);
+  await recarregaEstado();
+  const trouxeLivros = partes.includes('livros') ? (manifest.books || []).length : 0;
+  return {
+    added: plan.added,
+    updated: plan.updated,
+    booksAdded: plan.booksAdded,
+    booksJa: trouxeLivros - plan.booksAdded,
+    lists: plan.lists.length,
+    songs: plan.songs.length,
+  };
+}
+
+// A troca do "Substituir tudo", com tudo já copiado: as quatro coleções numa
+// transação (se abortar, a biblioteca antiga continua inteira), depois o
+// dicionário e os ajustes — só quando algum arquivo declara a parte deles —, e
+// por último os blobs que a biblioteca nova não usa. Esta é a única varredura
+// geral de blobs do app: é o que o wipe() fazia ANTES de gravar, feito depois.
+export async function trocaBiblioteca(uniao) {
+  await DB.replaceLibrary(uniao);
+  if (uniao.temCifra) await replaceChordbook(uniao.chordbook || []);
+  if (uniao.temPessoal && uniao.settings) {
+    // lang/notação são preferências do aparelho: não viajam entre bibliotecas
+    const { lang, chordNotation, chordNotationTouched, ...rest } = uniao.settings;
+    S.settings = { ...S.settings, ...rest };
+    await DB.saveSettings(S.settings);
   }
+  await recarregaEstado();
+  await DB.apagaBlobsFora(new Set([...blobIdsDasMusicas(S.songs), ...blobIdsDosLivros(S.books)]));
+  return { artists: S.artists.length, songs: S.songs.length, lists: S.lists.length, books: S.books.length };
+}
 
-  // recarrega o estado do IndexedDB (consistente nos dois modos)
+// Recarrega o estado do IndexedDB — a mesma leitura do boot, nos dois modos.
+export async function recarregaEstado() {
   const all = await DB.loadAll();
   S.artists = all.artists.sort((a, b) => a.name.localeCompare(b.name, 'pt'));
   S.songs = all.songs;
   S.lists = all.lists;
-  // wipe() (modo espelho) já limpou o store books e apagou os blobs no OPFS —
-  // sem esta linha o espelho em memória continuaria com registros antigos
-  // apontando para PDF e capa que não existem mais no disco.
   S.books = (all.books || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  return result;
+}
+
+// Dos `ids` que uma importação gravou, os que nenhuma música e nenhum livro
+// usa. Pura de propósito: é a guarda que impede a limpeza de uma sessão
+// abandonada de apagar um blob que outro caminho passou a citar.
+export function blobsSoltos(ids, songs, books) {
+  const usados = new Set([...blobIdsDasMusicas(songs || []), ...blobIdsDosLivros(books || [])]);
+  return [...new Set(ids || [])].filter((id) => !usados.has(id));
+}
+
+// Limpa o que uma sessão que não completou deixou para trás: só ids que ELA
+// gravou, e só os soltos. Nunca uma varredura geral no merge.
+export async function limpaBlobsSoltos(ids) {
+  const soltos = blobsSoltos(ids, S.songs, S.books);
+  await DB.deleteBlobs(soltos);
+  return soltos.length;
+}
+
+// Vários downloads em sequência. O intervalo é o que deixa o Chrome tratá-los
+// como downloads separados — e ele pede, uma vez, permissão para baixar vários.
+export async function baixaVarios(files, intervalo = 400) {
+  for (let i = 0; i < files.length; i++) {
+    if (i) await new Promise((r) => setTimeout(r, intervalo));
+    baixaArquivo(files[i]);
+  }
 }

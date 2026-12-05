@@ -39,6 +39,18 @@ export function verificaInteiro(tamanho, blobsStart, blobs) {
   return { inteiro: tamanho >= declara, tem: tamanho, declara };
 }
 
+// Where each blob lives inside the file: right after the header, in manifest
+// order, each one starting where the previous ended. The format has no index;
+// this IS the index, and a mistake here would corrupt every import.
+export function posicoesDosBlobs(blobsStart, blobs) {
+  let inicio = blobsStart;
+  return (blobs || []).map((b) => {
+    const p = { ...b, inicio, fim: inicio + b.size };
+    inicio = p.fim;
+    return p;
+  });
+}
+
 // A blob id is never reused for other bytes (every new file gets a fresh uid),
 // so "this id is already here with this size" means "these bytes are already
 // here". That is what makes a retry continue instead of starting over, and what

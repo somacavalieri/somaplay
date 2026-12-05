@@ -9,8 +9,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   chaveDoArquivo, ordenaFila, verificaInteiro, blobsQueFaltam, cabeNoEspaco,
-  ErroImportacao, classificaErro, uneManifestos, leRegistro, planoDoExport,
+  ErroImportacao, classificaErro, uneManifestos, leRegistro, planoDoExport, posicoesDosBlobs,
 } from '../js/importacao.js';
+import { lerManifest, blobsSoltos } from '../js/backup.js';
 import { PARTES_TODAS } from '../js/partes.js';
 
 const f = (name, size) => ({ name, size });
@@ -175,4 +176,43 @@ test('planoDoExport: books unchecked — one file, as before', () => {
 test('planoDoExport: no music to export — only the books leave', () => {
   assert.equal(planoDoExport({ partes: PARTES_TODAS, nMusicas: 3, temConteudo: false, books: [b1] }).biblioteca, false);
   assert.equal(planoDoExport({ partes: PARTES_TODAS, nMusicas: 0, temConteudo: true, books: [b1] }).biblioteca, false);
+});
+
+// ---- the engine's parts that run without a browser ----
+
+const MAGIC = 'SOMAPLAY1\n';
+const comCabecalho = (json) => MAGIC + String(new TextEncoder().encode(json).byteLength).padStart(10, '0') + '\n' + json;
+const arquivo = (conteudo) => new File([conteudo], 'x.somaplay');
+
+test('lerManifest: a file that is not a .somaplay says so by code', async () => {
+  await assert.rejects(lerManifest(arquivo('PK\u0003\u0004 a zip file')),
+    (e) => e instanceof ErroImportacao && e.codigo === 'naoSomaplay');
+});
+
+test('lerManifest: a header whose JSON does not parse is an invalid backup', async () => {
+  await assert.rejects(lerManifest(arquivo(comCabecalho('{quebrado'))),
+    (e) => e instanceof ErroImportacao && e.codigo === 'invalido');
+});
+
+test('lerManifest: a manifest without songs or artists is an invalid backup', async () => {
+  await assert.rejects(lerManifest(arquivo(comCabecalho('{"songs":[]}'))),
+    (e) => e instanceof ErroImportacao && e.codigo === 'invalido');
+});
+
+test('lerManifest: a good header says where the blobs start', async () => {
+  const json = '{"artists":[],"songs":[]}';
+  const { manifest, blobsStart } = await lerManifest(arquivo(comCabecalho(json) + 'BLOB'));
+  assert.deepEqual(manifest.songs, []);
+  assert.equal(blobsStart, MAGIC.length + 11 + json.length);
+});
+
+test('posicoesDosBlobs: each blob starts where the previous one ended', () => {
+  const ps = posicoesDosBlobs(10, [{ id: 'a', size: 3 }, { id: 'b', size: 5 }]);
+  assert.deepEqual(ps.map((p) => [p.id, p.inicio, p.fim]), [['a', 10, 13], ['b', 13, 18]]);
+});
+
+test('blobsSoltos: only ids that no song and no book uses are loose', () => {
+  const songs = [{ cifra: { imagens: [{ blobId: 'a' }] }, stems: [{ blobId: 's' }], full: [] }];
+  const books = [{ blobId: 'p', capaBlobId: 'c' }];
+  assert.deepEqual(blobsSoltos(['a', 'b', 's', 'p', 'c', 'z'], songs, books), ['b', 'z']);
 });
