@@ -60,13 +60,28 @@ function tx(store, mode, fn) {
 // fechada), o IndexedDB desfaz o clear() junto e a biblioteca antiga continua lá.
 const COLECOES = ['artists', 'songs', 'lists', 'books'];
 function txColecoes(fn) {
-  return idb().then((d) => new Promise((resolve, reject) => {
-    const trx = d.transaction(COLECOES, 'readwrite');
-    fn((nome) => trx.objectStore(nome));
+  return idb().then((d) => emTransacao(d.transaction(COLECOES, 'readwrite'), fn));
+}
+
+// Roda `fn` dentro de `trx` e devolve a promessa do commit. Uma exceção
+// SÍNCRONA de `fn` precisa abortar a transação na mão: um put() de registro
+// sem chave válida (arquivo malformado ou feito à mão) lança na hora, e o
+// IndexedDB só aborta sozinho quando a exceção sai de um handler de evento
+// dele. Sem o abort(), a transação faria commit do clear() e dos puts
+// anteriores — a biblioteca apagada sob um painel dizendo que ela continua
+// como estava.
+export function emTransacao(trx, fn) {
+  return new Promise((resolve, reject) => {
     trx.oncomplete = () => resolve();
     trx.onerror = () => reject(trx.error);
     trx.onabort = () => reject(trx.error || new Error(t('msg.db.transactionAborted')));
-  }));
+    try {
+      fn((nome) => trx.objectStore(nome));
+    } catch (e) {
+      try { trx.abort(); } catch (e2) { /* já terminou: o reject abaixo é o que vale */ }
+      reject(e);
+    }
+  });
 }
 
 function reqAll(store) {
