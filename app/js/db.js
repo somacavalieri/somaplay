@@ -55,6 +55,35 @@ function tx(store, mode, fn) {
   }));
 }
 
+// Uma transação sobre várias stores: ou tudo grava, ou nada grava. É o que faz a
+// troca do "Substituir tudo" ser atômica — se ela abortar no meio (cota, aba
+// fechada), o IndexedDB desfaz o clear() junto e a biblioteca antiga continua lá.
+const COLECOES = ['artists', 'songs', 'lists', 'books'];
+function txColecoes(fn) {
+  return idb().then((d) => emTransacao(d.transaction(COLECOES, 'readwrite'), fn));
+}
+
+// Roda `fn` dentro de `trx` e devolve a promessa do commit. Uma exceção
+// SÍNCRONA de `fn` precisa abortar a transação na mão: um put() de registro
+// sem chave válida (arquivo malformado ou feito à mão) lança na hora, e o
+// IndexedDB só aborta sozinho quando a exceção sai de um handler de evento
+// dele. Sem o abort(), a transação faria commit do clear() e dos puts
+// anteriores — a biblioteca apagada sob um painel dizendo que ela continua
+// como estava.
+export function emTransacao(trx, fn) {
+  return new Promise((resolve, reject) => {
+    trx.oncomplete = () => resolve();
+    trx.onerror = () => reject(trx.error);
+    trx.onabort = () => reject(trx.error || new Error(t('msg.db.transactionAborted')));
+    try {
+      fn((nome) => trx.objectStore(nome));
+    } catch (e) {
+      try { trx.abort(); } catch (e2) { /* já terminou: o reject abaixo é o que vale */ }
+      reject(e);
+    }
+  });
+}
+
 function reqAll(store) {
   return idb().then((d) => new Promise((resolve, reject) => {
     const r = d.transaction(store, 'readonly').objectStore(store).getAll();
@@ -104,6 +133,29 @@ export const DB = {
   deleteArtists(ids) { return tx('artists', 'readwrite', (s) => { for (const id of ids) s.delete(id); }); },
   putLists(ls) { return tx('lists', 'readwrite', (s) => { for (const l of ls) s.put(l); }); },
 
+  // O merge de um arquivo inteiro numa transação: 6.169 músicas eram 6.169
+  // transações, uma por putSong, e minutos de tablet sem retorno nenhum.
+  putRegistros({ artists = [], songs = [], lists = [], books = [] } = {}) {
+    return txColecoes((st) => {
+      for (const a of artists) st('artists').put(a);
+      for (const s of songs) st('songs').put(s);
+      for (const l of lists) st('lists').put(l);
+      for (const b of books) st('books').put(b);
+    });
+  },
+  // A troca do "Substituir tudo": limpa e regrava as quatro coleções na MESMA
+  // transação. Os blobs já foram copiados antes; os que sobrarem são apagados
+  // depois, por quem chama (apagaBlobsFora), quando a troca já aconteceu.
+  replaceLibrary({ artists = [], songs = [], lists = [], books = [] } = {}) {
+    return txColecoes((st) => {
+      for (const nome of COLECOES) st(nome).clear();
+      for (const a of artists) st('artists').put(a);
+      for (const s of songs) st('songs').put(s);
+      for (const l of lists) st('lists').put(l);
+      for (const b of books) st('books').put(b);
+    });
+  },
+
   loadChordbook() { return reqAll('chordbook'); },
   putChordName(rec) { return tx('chordbook', 'readwrite', (s) => s.put(rec)); },
   clearChordbook() { return tx('chordbook', 'readwrite', (s) => s.clear()); },
@@ -128,6 +180,36 @@ export const DB = {
       return { id, store: 'opfs' };
     }
     await tx('blobs', 'readwrite', (s) => s.put({ id, blob }));
+    return { id, store: 'idb' };
+  },
+  // A cópia de importação: em fluxo, contando bytes, e cancelável. O
+  // FileSystemWritableFileStream é um WritableStream, então pipeTo() escreve
+  // num arquivo temporário e só o põe no lugar quando termina — um Cancelar ou
+  // uma leitura quebrada no meio aborta o temporário, e nunca fica meio PDF com
+  // o nome do blob. Se o arquivo não existia antes, a entrada vazia que
+  // getFileHandle({create}) cria também sai, para não sobrar um blob de 0 byte.
+  // Sem OPFS o blob vai inteiro para o IndexedDB, como em saveBlob.
+  async saveBlobStream(id, blob, { aoAvancar = null, sinal = null } = {}) {
+    if (sinal && sinal.aborted) throw sinal.reason || new DOMException('Aborted', 'AbortError');
+    const dir = await opfs();
+    if (dir) {
+      let existia = true;
+      try { await dir.getFileHandle(id); } catch (e) { existia = false; }
+      const fh = await dir.getFileHandle(id, { create: true });
+      try {
+        const w = await fh.createWritable();
+        const conta = new TransformStream({
+          transform(pedaco, ctl) { if (aoAvancar) aoAvancar(pedaco.byteLength); ctl.enqueue(pedaco); },
+        });
+        await blob.stream().pipeThrough(conta).pipeTo(w, sinal ? { signal: sinal } : undefined);
+      } catch (e) {
+        if (!existia) { try { await dir.removeEntry(id); } catch (e2) { /* segue */ } }
+        throw e;
+      }
+      return { id, store: 'opfs' };
+    }
+    await tx('blobs', 'readwrite', (s) => s.put({ id, blob }));
+    if (aoAvancar) aoAvancar(blob.size);
     return { id, store: 'idb' };
   },
   async getBlob(id) {
@@ -159,6 +241,22 @@ export const DB = {
     try { return (await (await dir.getFileHandle(id)).getFile()).size; }
     catch (e) { return null; }
   },
+  async deleteBlobs(ids) {
+    for (const id of ids) await this.deleteBlob(id);
+  },
+  // Apaga todo blob que `usados` não cita. Só para depois de uma troca completa
+  // do "Substituir tudo" — é o que o wipe() fazia antes de gravar, feito depois.
+  // Nunca no merge: um campo de blob esquecido em blobIdsDasMusicas viraria
+  // perda de dado aqui.
+  async apagaBlobsFora(usados) {
+    let n = 0;
+    for (const id of await this.listBlobIds()) {
+      if (usados.has(id)) continue;
+      await this.deleteBlob(id);
+      n++;
+    }
+    return n;
+  },
   async listBlobIds() {
     const ids = new Set();
     const dir = await opfs();
@@ -173,16 +271,6 @@ export const DB = {
     if (!id) return null;
     const b = await this.getBlob(id);
     return b ? URL.createObjectURL(b) : null;
-  },
-
-  // Apaga toda a biblioteca (artistas, músicas, listas e arquivos), preservando settings.
-  // Usado pelo import "substituir" para o aparelho virar espelho exato do backup.
-  async wipe() {
-    for (const store of ['artists', 'songs', 'lists', 'books']) {
-      await tx(store, 'readwrite', (s) => s.clear());
-    }
-    const ids = await this.listBlobIds();
-    for (const id of ids) await this.deleteBlob(id);
   },
 
   async storageEstimate() {

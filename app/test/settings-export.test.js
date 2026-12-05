@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { podeExportarBackup, renderSettings } from '../js/render/settings.js';
 import { S } from '../js/state.js';
 import { PARTES_TODAS } from '../js/partes.js';
+import { setLang } from '../js/i18n.js';
 
 // ---------- podeExportarBackup: the pure predicate ----------
 
@@ -71,6 +72,17 @@ test('a caixa Livros aparece em O QUE INCLUIR, com a contagem da estante', () =>
   const m = html.match(/data-a="toggleExportParte" data-id="livros"[\s\S]*?<\/button>/);
   assert.ok(m, 'a linha da caixa Livros não foi encontrada');
   assert.match(m[0], /\b2\b/, 'a linha deveria mostrar quantos livros vão junto');
+});
+
+// Desde 0.21.0 cada livro sai num arquivo seu, e o Chrome pede uma vez para
+// baixar vários. A caixa avisa antes do clique, não depois.
+test('a caixa Livros avisa que cada livro sai num arquivo próprio', () => {
+  resetS();
+  setLang('pt');
+  S.books = [{ id: 'b1' }];
+  const m = renderSettings().match(/data-a="toggleExportParte" data-id="livros"[\s\S]*?<\/button>/);
+  assert.ok(m, 'a linha da caixa Livros não foi encontrada');
+  assert.ok(m[0].includes('Cada livro sai num arquivo próprio'));
 });
 
 test('biblioteca só de livros, nada desmarcado: botão liga e promete os livros', () => {

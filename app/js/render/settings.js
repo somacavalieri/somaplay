@@ -104,7 +104,7 @@ export function renderSettings() {
 
       </div>
     </div>
-    <input type="file" id="file-backup" accept=".somaplay" hidden>
+    <input type="file" id="file-backup" accept=".somaplay" multiple hidden>
   </div>`;
 }
 
@@ -190,11 +190,13 @@ function blocoExportar() {
     { id: 'audio', label: t('settings.export.partAudio'), on: S.exportPartes.includes('audio') },
     { id: 'listas', label: t('settings.export.partListas'), on: S.exportListas },
     { id: 'pessoal', label: t('settings.export.partPessoal'), on: S.exportPartes.includes('pessoal') },
-    { id: 'livros', label: t('settings.export.partLivros'), on: S.exportPartes.includes('livros'), ct: S.books.length },
+    // O subtítulo avisa ANTES do clique que cada livro sai num arquivo seu —
+    // e que o navegador vai pedir, uma vez, para baixar vários.
+    { id: 'livros', label: t('settings.export.partLivros'), sub: t('settings.export.partLivrosSub'), on: S.exportPartes.includes('livros'), ct: S.books.length },
   ].map((c) => `
     <button class="check-row" data-a="${c.id === 'listas' ? 'toggleExportListas' : 'toggleExportParte'}" data-id="${c.id}">
       <span class="checkbox ${c.on ? 'on' : ''}">${c.on ? I.check(15) : ''}</span>
-      <span class="nm">${c.label}</span>
+      <span class="nm">${c.label}${c.sub ? `<span class="sub">${c.sub}</span>` : ''}</span>
       ${c.ct === undefined ? '' : `<span class="ct">${c.ct}</span>`}
     </button>`).join('');
 
