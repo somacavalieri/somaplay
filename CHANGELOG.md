@@ -82,7 +82,7 @@ Nothing yet.
 - With every source unchecked and Books checked, Export wrote the whole library
   while its button promised only the books. It now writes only the books.
 
-  Precache: SHELL ~0.89 MB + VENDOR ~4.68 MB = ~5.57 MB.
+  Precache: SHELL ~0.90 MB + VENDOR ~4.68 MB = ~5.58 MB.
 
 ## [0.20.0] - 2026-09-12
 
