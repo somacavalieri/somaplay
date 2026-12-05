@@ -19,6 +19,7 @@ const SHELL = [
   './js/backup.js',
   './js/merge.js',
   './js/partes.js',
+  './js/importacao.js',
   './js/anotacoes.js',
   './js/icons.js',
   './js/initials.js',
