@@ -182,14 +182,16 @@ export const DB = {
     await tx('blobs', 'readwrite', (s) => s.put({ id, blob }));
     return { id, store: 'idb' };
   },
-  // A cópia de importação: em fluxo, contando bytes, e cancelável. O
+  // A cópia de importação: em fluxo, contando bytes, e cancelável. Recebe os bytes
+  // já como ReadableStream (leitor.js), nunca um pedaço do arquivo escolhido: no
+  // Android, cada pedaço reabriria o arquivo no provedor da nuvem. O
   // FileSystemWritableFileStream é um WritableStream, então pipeTo() escreve
   // num arquivo temporário e só o põe no lugar quando termina — um Cancelar ou
   // uma leitura quebrada no meio aborta o temporário, e nunca fica meio PDF com
   // o nome do blob. Se o arquivo não existia antes, a entrada vazia que
   // getFileHandle({create}) cria também sai, para não sobrar um blob de 0 byte.
   // Sem OPFS o blob vai inteiro para o IndexedDB, como em saveBlob.
-  async saveBlobStream(id, blob, { aoAvancar = null, sinal = null } = {}) {
+  async saveBlobStream(id, fluxo, { type = '', aoAvancar = null, sinal = null } = {}) {
     if (sinal && sinal.aborted) throw sinal.reason || new DOMException('Aborted', 'AbortError');
     const dir = await opfs();
     if (dir) {
@@ -201,13 +203,14 @@ export const DB = {
         const conta = new TransformStream({
           transform(pedaco, ctl) { if (aoAvancar) aoAvancar(pedaco.byteLength); ctl.enqueue(pedaco); },
         });
-        await blob.stream().pipeThrough(conta).pipeTo(w, sinal ? { signal: sinal } : undefined);
+        await fluxo.pipeThrough(conta).pipeTo(w, sinal ? { signal: sinal } : undefined);
       } catch (e) {
         if (!existia) { try { await dir.removeEntry(id); } catch (e2) { /* segue */ } }
         throw e;
       }
       return { id, store: 'opfs' };
     }
+    const blob = await new Response(fluxo, { headers: { 'Content-Type': type } }).blob();
     await tx('blobs', 'readwrite', (s) => s.put({ id, blob }));
     if (aoAvancar) aoAvancar(blob.size);
     return { id, store: 'idb' };

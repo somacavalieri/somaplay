@@ -30,8 +30,8 @@ import { renderChordbook } from './render/chordbookscreen.js';
 import { exportLibrary, entregaArquivo, baixaVarios, recorteDeFontes, nomeDoExport,
   stampDeHoje, arquivosDoExport } from './backup.js';
 import {
-  configuraImportador, iniciaImportacao, cancelaImportacao, fechaImportacao, confirmaTroca,
-  escolheDeNovo, retomaSeInterrompida, painelAberto,
+  configuraImportador, escolheArquivos, iniciaImportacao, cancelaImportacao, fechaImportacao,
+  confirmaTroca, escolheDeNovo, tentaDeNovo, retomaSeInterrompida, painelAberto,
 } from './importador.js';
 import { PARTES_TODAS } from './partes.js';
 import { buscaDemo } from './samples.js';
@@ -130,7 +130,7 @@ function updateHomeResults() {
 function afterRender() {
   if (S.screen === 'play') afterRenderPlay(update);
   else stopPlayTimers();
-  if (S.screen === 'settings') { fillStorageInfo(); wireBackupInput(); }
+  if (S.screen === 'settings') fillStorageInfo();
   if (S.screen === 'addedit') wireAddEditFiles();
   if (S.screen === 'book') afterRenderBook(update);
   // A regra central para as capas da estante: a estante de Livros só está na
@@ -140,9 +140,9 @@ function afterRender() {
   // Home; um render sem a estante já é o sinal certo, e é um só lugar.
   if (S.screen === 'home' && S.tab === 'books') { wireBookFileInput(); carregarCapas(); }
   else revogarCapas();
-  // A tela de boas-vindas emite os dois inputs escondidos que Configurações e a
-  // estante emitem — é o preço de oferecer as mesmas portas sem as abas.
-  if (S.screen === 'home' && primeiraVisita(S.songs, S.books)) { wireBackupInput(); wireBookFileInput(); }
+  // A tela de boas-vindas emite o input escondido de PDF que a estante emite — é
+  // o preço de oferecer a mesma porta sem as abas.
+  if (S.screen === 'home' && primeiraVisita(S.songs, S.books)) wireBookFileInput();
 
   if (pendingHandleIdx != null) {
     document.querySelector(`.drag-handle[data-idx="${pendingHandleIdx}"]`)?.focus();
@@ -1085,8 +1085,10 @@ const actions = {
       }
     } catch (e) { toast(t('msg.backup.exportFailed', { error: e.message })); }
   },
-  importBackup() { S.importMode = 'replace'; document.getElementById('file-backup').click(); },
-  importBackupMerge() { S.importMode = 'merge'; document.getElementById('file-backup').click(); },
+  // Biblioteca vazia não tem o que perder: a pergunta só existe para quem já tem
+  // alguma coisa. O seletor e a espera depois dele são de importador.js.
+  importBackup() { escolheArquivos({ modo: 'replace', confirmar: !primeiraVisita(S.songs, S.books) }); },
+  importBackupMerge() { escolheArquivos({ modo: 'merge', confirmar: !primeiraVisita(S.songs, S.books) }); },
   async carregarDemo() {
     if (carregandoDemo) return;
     carregandoDemo = true;
@@ -1116,13 +1118,14 @@ const actions = {
   // desistir do seletor do sistema ou escolher um arquivo que não é PDF, e a
   // tela de boas-vindas não tem abas que denunciem o estado escondido.
   pickLivroHome() { document.getElementById('file-livro')?.click(); },
-  abrirSomaplayHome() { S.importMode = 'merge'; document.getElementById('file-backup')?.click(); },
+  abrirSomaplayHome() { escolheArquivos({ modo: 'merge', confirmar: !primeiraVisita(S.songs, S.books) }); },
 
   // o painel de importação (importador.js) — fica fora de #app, mas os botões
   // dele passam por esta mesma delegação
   impCancelar() { cancelaImportacao(); },
   impFechar() { fechaImportacao(); },
   impEscolher() { escolheDeNovo(); },
+  impTentar() { tentaDeNovo(); },
   impSubstituir() { confirmaTroca(); },
 
   // dicionário de acordes
@@ -1319,26 +1322,6 @@ function syncLivroDraftDoDOM() {
 function revogarCapas() {
   for (const url of Object.values(S.capaURLs)) URL.revokeObjectURL(url);
   S.capaURLs = {};
-}
-
-// O input existe em duas telas — Configurações e a tela de boas-vindas — e é
-// religado a cada render, como o de livro.
-function wireBackupInput() {
-  const backup = document.getElementById('file-backup');
-  if (!backup) return;
-  backup.onchange = async () => {
-    // Todos os arquivos escolhidos: a biblioteca e cada livro vêm em arquivos
-    // separados, e a fila (importador.js) os importa do menor para o maior.
-    const files = [...backup.files];
-    backup.value = '';
-    if (!files.length) return;
-    // Biblioteca vazia não tem o que perder: a pergunta do merge só existe para
-    // quem já tem biblioteca.
-    await iniciaImportacao(files, {
-      modo: S.importMode === 'merge' ? 'merge' : 'replace',
-      confirmar: !primeiraVisita(S.songs, S.books),
-    });
-  };
 }
 
 // ---------- delegação global ----------

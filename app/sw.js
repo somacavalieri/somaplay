@@ -20,6 +20,8 @@ const SHELL = [
   './js/merge.js',
   './js/partes.js',
   './js/importacao.js',
+  './js/leitor.js',
+  './js/seletor.js',
   './js/importador.js',
   './js/anotacoes.js',
   './js/icons.js',

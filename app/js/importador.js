@@ -12,9 +12,11 @@ import {
   limpaBlobsSoltos, avisosDeSubstituir, conflitosDeNotas, aplicaDecisaoNotas,
 } from './backup.js';
 import {
-  ordenaFila, verificaInteiro, blobsQueFaltam, cabeNoEspaco, ErroImportacao, classificaErro,
-  uneManifestos, leRegistro, casaEscolhidos, arquivosDoRegistro, registroDe, somaResultado,
+  tamanhoDeclarado, blobsQueFaltam, cabeNoEspaco, ErroImportacao, classificaErro, uneManifestos,
+  leRegistro, casaEscolhidos, podeTentarDeNovo, arquivosDoRegistro, registroDe, somaResultado,
 } from './importacao.js';
+import { abreLeitor } from './leitor.js';
+import { criaSeletor } from './seletor.js';
 import { renderPainelImportacao } from './render/importpanel.js';
 
 const CHAVE = 'somaplay.importacao';
@@ -23,6 +25,8 @@ const CHAVE = 'somaplay.importacao';
 const QUADRO_MS = 125;
 
 let s = null;                     // the session on screen, or null
+let seletor = null;               // the system file picker, and the wait after it closes
+const emMao = new Map();          // chave → File: what "Tentar de novo" can read again without the picker
 const ganchos = { aoTerminar() {}, toast() {} };
 const manifestos = new Map();     // chave → manifest, kept by "Substituir tudo" until the swap
 let controle = null;              // AbortController of the file being worked on
@@ -35,44 +39,51 @@ let trava = null;                 // this module's own screen wake lock
 
 const rodando = () => !!s && s.fase === 'rodando';
 export const importacaoRodando = rodando;
-export const painelAberto = () => !!s;
+export const painelAberto = () => !!vista();
 
 export function configuraImportador({ aoTerminar, toast } = {}) {
   if (aoTerminar) ganchos.aoTerminar = aoTerminar;
   if (toast) ganchos.toast = toast;
-  const input = document.getElementById('file-import');
-  if (input) {
-    input.onchange = () => {
-      const files = [...input.files];
-      input.value = '';
-      if (files.length) continuaSessao(files);
-    };
-  }
+  seletor = criaSeletor(document.getElementById('file-import'), {
+    aoMudar: esperaMudou,
+    aoEntregar: (files, pedido, desde) => {
+      if (s) continuaSessao(files, desde);
+      else iniciaImportacao(files, { ...pedido, desde });
+    },
+  });
   // The browser drops a wake lock whenever the page is hidden; coming back
-  // to a running import has to take it again.
+  // to a running import has to take it again. The clock runs exactly while
+  // there is something to wait for.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && rodando()) pedeTrava();
+    if (document.visibilityState === 'visible' && relogio) pedeTrava();
   });
 }
 
-// ---------- the four doors ----------
+// ---------- the doors ----------
 
-// From Settings, the welcome screen and the demo. `confirmar` is false when the
+// From Settings and the welcome screen: opens the picker. The session starts
+// when the files arrive — which, from Google Drive, can be minutes later, and
+// the panel is up for all of it.
+export function escolheArquivos({ modo = 'merge', confirmar = true } = {}) {
+  if (!rodando()) seletor.abre({ modo, confirmar });
+}
+
+// Files in hand: from the picker, or the demo. `confirmar` is false when the
 // person has nothing to lose or already said what they wanted (the demo).
-export async function iniciaImportacao(files, { modo = 'merge', confirmar = true, fecharAoTerminar = false } = {}) {
-  const unicos = ordenaFila([...(files || [])]);
-  if (!unicos.length || s) return;
+// `desde` is when the wait for them began.
+export async function iniciaImportacao(files, { modo = 'merge', confirmar = true, fecharAoTerminar = false, desde = Date.now() } = {}) {
+  const { arquivos, fila } = casaEscolhidos([], files);
+  if (!fila.length || s) return;
   const temAlgoAPerder = S.songs.length > 0 || S.books.length > 0;
-  if (confirmar && (modo === 'merge' || temAlgoAPerder) && !confirmaInicio(unicos, modo)) return;
+  if (confirmar && (modo === 'merge' || temAlgoAPerder) && !confirmaInicio(arquivos, modo)) { esperaMudou(); return; }
   s = novaSessao(modo, Date.now());
-  s.fecharAoTerminar = fecharAoTerminar;
-  const { arquivos, fila } = casaEscolhidos([], unicos);
-  s.arquivos = arquivos;
+  Object.assign(s, { arquivos, fecharAoTerminar, inicio: desde });
   mostra();
   await rodaFila(fila);
 }
 
 export function cancelaImportacao() {
+  if (seletor.espera()) { seletor.desiste(); return; }
   if (!rodando() || s.trocando || s.cancelar) return;
   s.cancelar = true;
   if (controle) controle.abort();
@@ -87,6 +98,7 @@ export function fechaImportacao() {
   const ids = [...s.blobs];
   s = null;
   manifestos.clear();
+  emMao.clear();
   apagaRegistro();
   esconde();
   limpeza = limpaBlobsSoltos(ids).catch((e) => { console.warn('import cleanup', e); });
@@ -100,10 +112,23 @@ export async function confirmaTroca() {
   await troca();
 }
 
+// "Escolher de novo": another copy of what failed — the one the Drive app saved
+// in Downloads — or a file that is missing.
 export function escolheDeNovo() {
-  if (!s || rodando()) return;
-  document.getElementById('file-import')?.click();
+  if (s) escolheArquivos({ modo: s.modo });
 }
+
+// "Tentar de novo": the very same files. The page can read them again when the
+// network is back, without another trip through the picker and the silent
+// download that comes with it.
+export async function tentaDeNovo() {
+  if (!s || rodando()) return;
+  const denovo = repetiveis();
+  if (!denovo.length) return;
+  for (const a of denovo) Object.assign(a, { estado: 'esperando', erro: null, feitos: 0, total: 0 });
+  await recomeca(denovo.map((a) => ({ chave: a.chave, file: emMao.get(a.chave) })), Date.now());
+}
+const repetiveis = () => s.arquivos.filter((a) => emMao.has(a.chave) && podeTentarDeNovo(a));
 
 // At boot. A session that was still running when the app closed comes back as
 // the "did not finish" panel; one that had ended but was never dismissed only
@@ -130,65 +155,75 @@ function novaSessao(modo, agora) {
     // lands together at the top of Recentes, as it did when it was one file.
     agora,
     arquivos: [], lendoDesde: null, trocando: false, avisos: [], resultado: null, erroTroca: null,
-    cancelar: false, blobs: new Set(), decisaoNotas: null, fecharAoTerminar: false, uniao: null,
+    cancelar: false, blobs: new Set(), decisaoNotas: null, fecharAoTerminar: false, uniao: null, repetiveis: 0,
   };
 }
 
-function confirmaInicio(files, modo) {
-  const n = files.length;
+function confirmaInicio(arquivos, modo) {
+  const n = arquivos.length;
   if (modo === 'merge') {
-    return confirm(n === 1 ? t('msg.backup.confirmMerge', { name: files[0].name }) : t('msg.backup.confirmMergeN', { n }));
+    return confirm(n === 1 ? t('msg.backup.confirmMerge', { name: arquivos[0].nome }) : t('msg.backup.confirmMergeN', { n }));
   }
   const count = S.songs.length;
   const song = count === 1 ? t('common.song') : t('common.songs');
   return confirm(n === 1
-    ? t('msg.backup.confirmReplace', { name: files[0].name, count, song })
+    ? t('msg.backup.confirmReplace', { name: arquivos[0].nome, count, song })
     : t('msg.backup.confirmReplaceN', { n, count, song }));
 }
 
-// "Escolher de novo": the picks continue the session on screen.
-async function continuaSessao(files) {
+// The picks of "Escolher de novo" continue the session on screen.
+async function continuaSessao(files, desde) {
   if (!s || rodando()) return;
   const { arquivos, fila } = casaEscolhidos(s.arquivos, files);
-  if (!fila.length) { ganchos.toast(t('imp.toast.jaEntraram')); return; }
+  if (!fila.length) { esperaMudou(); ganchos.toast(t('imp.toast.jaEntraram')); return; }
   s.arquivos = arquivos;
-  Object.assign(s, { inicio: Date.now(), fim: null, erroTroca: null, avisos: [], cancelar: false });
+  await recomeca(fila, desde);
+}
+
+async function recomeca(fila, desde) {
+  Object.assign(s, { inicio: desde, fim: null, erroTroca: null, avisos: [], cancelar: false });
   await rodaFila(fila);
 }
 
 async function rodaFila(fila) {
+  for (const { chave, file } of fila) emMao.set(chave, file);
   s.fase = 'rodando';
   liga();
   salva();
   desenha(true);
   await limpeza;
+  // The first file has been on its way since the picker closed: one wait, one
+  // clock. Starting it over would look like the import had started over.
+  let desde = s.inicio;
   for (const { chave, file } of fila) {
     if (s.cancelar) break;
     const a = s.arquivos.find((x) => x.chave === chave);
-    if (a) await processaArquivo(a, file);
+    if (a) await processaArquivo(a, file, desde);
+    desde = Date.now();
   }
   const prontos = s.arquivos.every((a) => a.estado === 'pronto' && (s.modo === 'merge' || manifestos.has(a.chave)));
   if (s.modo === 'replace' && prontos && !s.cancelar) return preparaTroca();
   encerra();
 }
 
-async function processaArquivo(a, file) {
+async function processaArquivo(a, file, desde) {
   controle = new AbortController();
   const sinal = controle.signal;
   Object.assign(a, { estado: 'lendo', erro: null, feitos: 0, total: 0 });
-  s.lendoDesde = Date.now();
+  s.lendoDesde = desde;
   desenha(true);
+  let leitor = null;
   try {
-    // The first read is where Google Drive makes the app wait for the whole
-    // download. Cancel cannot interrupt the provider, so it stops waiting
-    // instead: the race settles on the abort and the late read is ignored.
-    const { manifest, blobsStart } = await comCancelar(lerManifest(file), sinal);
-    const inteiro = verificaInteiro(file.size, blobsStart, manifest.blobs);
-    if (!inteiro.inteiro) throw new ErroImportacao('incompleto', { tem: inteiro.tem, declara: inteiro.declara });
+    // One pass over the file, and never a question about its size: on Android
+    // each of those can cost the whole download again (leitor.js). The first
+    // byte is where Google Drive makes the app wait, so it ends the waiting.
+    leitor = abreLeitor(file, {
+      sinal,
+      aoChegar: () => { a.estado = 'conferindo'; s.lendoDesde = null; desenha(true); },
+    });
+    const { manifest, blobsStart } = await lerManifest(leitor);
+    a.tamanho = tamanhoDeclarado(blobsStart, manifest.blobs);
     preparaManifesto(manifest);
-    a.estado = 'conferindo';
-    s.lendoDesde = null;
-    desenha(true);
     const { faltam, bytes } = blobsQueFaltam(manifest.blobs, await presencaDosBlobs(manifest.blobs));
     const espaco = cabeNoEspaco(bytes, await estimativa());
     if (!espaco.cabe) throw new ErroImportacao('espaco', { precisa: bytes, livre: espaco.livre });
@@ -199,7 +234,7 @@ async function processaArquivo(a, file) {
     salva();
     Object.assign(a, { estado: 'copiando', total: bytes, feitos: 0 });
     desenha(true);
-    await copiaBlobs(file, blobsStart, manifest.blobs, new Set(faltam.map((b) => b.id)), {
+    await copiaBlobs(leitor, blobsStart, manifest.blobs, new Set(faltam.map((b) => b.id)), {
       aoAvancar: (n) => { a.feitos += n; desenha(); },
       sinal,
     });
@@ -213,6 +248,7 @@ async function processaArquivo(a, file) {
       manifestos.set(a.chave, manifest);
     }
     a.estado = 'pronto';
+    emMao.delete(a.chave);
   } catch (e) {
     if (s.cancelar) {
       a.estado = 'cancelado';
@@ -223,22 +259,15 @@ async function processaArquivo(a, file) {
       // An AbortError nobody asked for is not a cancel: say what it was.
       a.erro = erro.codigo === 'cancelado' ? { codigo: 'outro', params: { msg: (e && e.message) || String(e) } } : erro;
       if (a.erro.codigo === 'outro') console.error(e);
+      else if (e && e.cause) console.warn('import read', e.cause);
     }
   } finally {
+    if (leitor) leitor.fecha();
     controle = null;
     s.lendoDesde = null;
     salva();
     desenha(true);
   }
-}
-
-function comCancelar(promessa, sinal) {
-  return new Promise((resolve, reject) => {
-    const aborta = () => reject(sinal.reason || new DOMException('Aborted', 'AbortError'));
-    if (sinal.aborted) { aborta(); return; }
-    sinal.addEventListener('abort', aborta, { once: true });
-    promessa.then(resolve, reject).finally(() => sinal.removeEventListener('abort', aborta));
-  });
 }
 
 async function estimativa() {
@@ -294,6 +323,7 @@ async function troca() {
 function encerra() {
   s.fase = 'fim';
   s.fim = Date.now();
+  s.repetiveis = repetiveis().length;
   desliga();
   salva();
   desenha(true);
@@ -314,6 +344,23 @@ function apagaRegistro() {
 }
 
 // ---------- screen, wake lock, leaving the page ----------
+
+// What the panel shows: the wait for Android to hand the files over, while
+// there is one, or else the session.
+function vista() {
+  const e = seletor && seletor.espera();
+  return e ? { fase: e.fase, desde: e.desde, modo: e.pedido.modo } : s;
+}
+
+// The wait appeared, changed or ended. The screen stays on for it: a tablet
+// that falls asleep in the middle of a download is one more way to lose it.
+function esperaMudou() {
+  if (seletor.espera()) { liga(); mostra(); return; }
+  // A file the person gave up on can still turn up in the middle of another
+  // import, which goes on needing its clock and its screen lock.
+  if (!rodando()) desliga();
+  if (s) desenha(true); else esconde();
+}
 
 function mostra() {
   const el = document.getElementById('import-panel');
@@ -338,7 +385,8 @@ function esconde() {
 }
 
 function desenha(jaJa = false) {
-  if (!s) return;
+  const v = vista();
+  if (!v) return;
   const agora = Date.now();
   const falta = QUADRO_MS - (agora - ultimoQuadro);
   if (!jaJa && falta > 0) {
@@ -352,8 +400,8 @@ function desenha(jaJa = false) {
   if (!el) return;
   // A redraw replaces the buttons; whoever had one focused keeps it.
   const focado = el.contains(document.activeElement) ? document.activeElement.dataset.a : null;
-  el.innerHTML = renderPainelImportacao(s, agora);
-  const fase = s.trocando ? 'trocando' : s.fase;
+  el.innerHTML = renderPainelImportacao(v, agora);
+  const fase = v.trocando ? 'trocando' : v.fase;
   if (fase !== faseDesenhada) {
     // A new moment (the result, a question) moves focus to its main button,
     // so a keyboard or a screen reader lands on what to do next.

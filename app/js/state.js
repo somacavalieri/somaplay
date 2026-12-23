@@ -56,7 +56,6 @@ export const S = {
   livroMenu: false,        // o menu ⋯ da topbar do livro está aberto?
   livroRenomeando: false,  // a faixa de renomear substituiu a página?
   artistMenuOpen: false,
-  importMode: 'replace',   // replace | merge — modo do próximo import de backup
   // Sessão, não ajuste: os dois são condição do aparelho AGORA. main.js os
   // alimenta (Task 6); aqui eles nascem com o valor que não promete nada.
   online: true,            // navigator.onLine, lido no boot e nos eventos

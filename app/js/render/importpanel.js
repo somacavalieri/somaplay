@@ -9,14 +9,13 @@
 import { t, getLang } from '../i18n.js';
 import { esc } from '../icons.js';
 import { formataTamanho } from './sharesheet.js';
-
-// How long the first byte may take before the panel suggests downloading the
-// file with the Drive app first. Shorter would nag local files on a slow
-// tablet; much longer leaves someone on a bad connection staring at nothing.
-export const DICA_DRIVE_MS = 20000;
+import { SILENCIO_MS } from '../seletor.js';
 
 const ATIVOS = new Set(['lendo', 'conferindo', 'copiando', 'gravando']);
 const FALHOU = new Set(['falhou', 'cancelado']);
+// The file did not get here whole. Whatever broke on the way, the cure is the
+// same: have it on the device before importing.
+const NAO_CHEGOU = new Set(['leitura', 'vazio', 'incompleto']);
 
 // Counts are written plain, like every other count in the app's messages.
 const num = (n) => String(n || 0);
@@ -32,8 +31,15 @@ const nomeVisivel = (nome) => esc(String(nome || '').replace(/\.somaplay$/i, '')
 function mensagemDeErro(erro) {
   const p = (erro && erro.params) || {};
   switch (erro && erro.codigo) {
-    case 'leitura': return t('imp.erro.leitura');
-    case 'incompleto': return t('imp.erro.incompleto', { tem: formataTamanho(p.tem), declara: formataTamanho(p.declara) });
+    case 'leitura':
+      return p.tem && p.declara
+        ? t('imp.erro.parou', { tem: formataTamanho(p.tem), declara: formataTamanho(p.declara) })
+        : t('imp.erro.leitura');
+    case 'vazio': return t('imp.erro.vazio');
+    case 'incompleto':
+      return p.tem && p.declara
+        ? t('imp.erro.incompleto', { tem: formataTamanho(p.tem), declara: formataTamanho(p.declara) })
+        : t('imp.erro.incompletoSemNumero');
     case 'espaco':
       return p.precisa == null || p.livre == null
         ? t('imp.erro.espacoSemNumero')
@@ -50,7 +56,7 @@ const pct = (frac) => Math.round(Math.max(0, Math.min(1, frac || 0)) * 100);
 const barra = (frac, cls = '') => `<div class="imp-bar ${cls}"><i style="width:${pct(frac)}%"></i></div>`;
 // The Drive download happens before the app sees a byte, so it has no size to
 // measure against: an indeterminate bar is the honest picture of it.
-const barraInd = (cls = '') => `<div class="imp-bar ind ${cls}"><i></i></div>`;
+const barraInd = () => '<div class="imp-bar ind big"><i></i></div>';
 
 // The fraction of ONE file that is done. A file whose blobs were all already
 // here has nothing to copy (total 0): once it is past reading, it is done.
@@ -60,12 +66,21 @@ function fracDoArquivo(a) {
   return 0;
 }
 
+// A file's size is only known once its header has been read — asking for it
+// earlier can cost the whole download (leitor.js). So the bar counts files, an
+// equal part each, and a failed one is over with: measured in bytes it went
+// back whenever a file failed or a big one followed a small one, and a bar that
+// goes back reads as work being lost. The number beside it says how much came,
+// and how much is left only when there is a single file to measure.
 function totais(arquivos) {
+  const n = arquivos.length;
+  const soma = (vale) => arquivos.reduce((s, a) => s + vale(a), 0);
   return {
-    n: arquivos.length,
+    n,
+    total: n === 1 ? arquivos[0].tamanho : null,
+    feito: soma((a) => (a.tamanho || 0) * fracDoArquivo(a)),
     prontos: arquivos.filter((a) => a.estado === 'pronto').length,
-    total: arquivos.reduce((s, a) => s + (a.tamanho || 0), 0),
-    feito: arquivos.reduce((s, a) => s + (a.tamanho || 0) * fracDoArquivo(a), 0),
+    frac: n ? soma((a) => (FALHOU.has(a.estado) ? 1 : fracDoArquivo(a))) / n : 0,
   };
 }
 
@@ -105,8 +120,7 @@ function fila(arquivos) {
   if (prontos.length > 2) {
     const antes = prontos.slice(0, -1);
     out.push(linha({
-      ic: '✓', cls: 'ok', nome: t('imp.row.jaEntraram', { n: num(antes.length) }),
-      sz: formataTamanho(antes.reduce((s, a) => s + (a.tamanho || 0), 0)),
+      ic: '✓', cls: 'ok', nome: t('imp.row.jaEntraram', { n: num(antes.length) }), sz: formataTamanho(totais(antes).feito || null),
     }));
     out.push(linhaArquivo(prontos[prontos.length - 1]));
   } else out.push(...prontos.map(linhaArquivo));
@@ -121,8 +135,10 @@ function fila(arquivos) {
 function blocoTotais(tot, comBarra) {
   return `<div class="imp-tots"><div class="imp-tot">`
     + `<span>${t('imp.tot.arquivos', { ok: num(tot.prontos), n: num(tot.n) })}</span>`
-    + `<span class="mut">${t('imp.tot.mb', { feito: formataTamanho(tot.feito), total: formataTamanho(tot.total) })}</span>`
-    + `</div>${comBarra ? barra(tot.total ? tot.feito / tot.total : 0, 'big') : ''}</div>`;
+    + `<span class="mut">${tot.total
+      ? t('imp.tot.mb', { feito: formataTamanho(tot.feito), total: formataTamanho(tot.total) })
+      : (tot.feito ? t('imp.tot.ate', { feito: formataTamanho(tot.feito) }) : '')}</span>`
+    + `</div>${comBarra ? barra(tot.frac, 'big') : ''}</div>`;
 }
 
 const botao = (acao, rotulo, primario = false, extra = '') =>
@@ -169,11 +185,44 @@ function nomesQueFaltam(arquivos) {
   return arquivos.length > 2 ? `${nomes} ${t('imp.row.maisN', { n: num(arquivos.length - 2) })}` : nomes;
 }
 
+// The way that does not depend on the connection at the moment of importing,
+// step by step. `botaoEscolher` is the label of the button on this very screen.
+function passosDoDrive(falhas, botaoEscolher) {
+  if (!falhas.some((a) => a.erro && NAO_CHEGOU.has(a.erro.codigo))) return '';
+  const ultimo = t(falhas.length === 1 ? 'imp.passos.3' : 'imp.passos.3n', { botao: botaoEscolher });
+  return `<div class="imp-tip"><b>${t('imp.passos.titulo')}</b>`
+    + `<ol><li>${t('imp.passos.1')}</li><li>${t('imp.passos.2')}</li><li>${ultimo}</li></ol></div>`;
+}
+
+// The wait for the file, before and after the app has it: Drive is downloading
+// and says nothing about it, so the panel says what is going on and shows, from
+// the first second, the way that does not depend on it.
+function corpoDaEspera() {
+  return barraInd()
+    + `<div class="imp-text">${t('imp.lendo.texto')}</div>`
+    + `<div class="imp-tip">${t('imp.dica.drive')}</div>`;
+}
+
+// The picker closed and the app has nothing yet, not even a file name.
+function painelEntregando(s, agora) {
+  return cabeca(t('imp.title.esperando'), `${t(`imp.modo.${s.modo}`)} · ${tempo(agora - s.desde)}`, botao('impCancelar', t('imp.btn.cancelar')))
+    + corpoDaEspera();
+}
+
+// The person gave up on a file and wants another, and Android will not open
+// the picker while it is still trying to deliver the first one.
+function painelFila(s, agora) {
+  return cabeca(t('imp.title.fila'), tempo(agora - s.desde), botao('impCancelar', t('imp.btn.cancelar')))
+    + barraInd()
+    + `<div class="imp-text">${t('imp.fila.texto')}</div>`
+    + `<div class="imp-tip">${t('imp.fila.dica')}</div>`;
+}
+
 function painelRodando(s, agora) {
   const modo = t(`imp.modo.${s.modo}`);
   if (s.trocando) {
     return cabeca(t('imp.title.trocando'), `${modo} · ${tempo(agora - s.inicio)}`)
-      + barraInd('big') + `<div class="imp-text">${t('imp.trocando.texto')}</div>`;
+      + barraInd() + `<div class="imp-text">${t('imp.trocando.texto')}</div>`;
   }
   const cancelar = s.cancelar
     ? botao('impCancelar', t('imp.btn.cancelando'), false, 'disabled')
@@ -181,12 +230,12 @@ function painelRodando(s, agora) {
   const tot = totais(s.arquivos);
   const atual = s.arquivos.find((a) => ATIVOS.has(a.estado));
 
-  if (atual && atual.estado === 'lendo') {
-    const espera = agora - (s.lendoDesde || agora);
-    return cabeca(t('imp.title.esperando'), `${nomeVisivel(atual.nome)} · ${formataTamanho(atual.tamanho)} · ${tempo(espera)}`, cancelar)
-      + barraInd('big')
-      + `<div class="imp-text">${t('imp.lendo.texto')}</div>`
-      + (espera >= DICA_DRIVE_MS ? `<div class="imp-tip">${t('imp.dica.drive')}</div>` : '')
+  // Shorter than that it is a file arriving, not a wait: the row says so, and
+  // the panel does not come and go between one local file and the next.
+  const espera = agora - (s.lendoDesde || agora);
+  if (atual && atual.estado === 'lendo' && espera >= SILENCIO_MS) {
+    return cabeca(t('imp.title.esperando'), `${nomeVisivel(atual.nome)} · ${tempo(espera)}`, cancelar)
+      + corpoDaEspera()
       + (tot.n > 1 ? blocoTotais(tot, false) + fila(s.arquivos) : '');
   }
   const titulo = tot.n === 1 ? t('imp.title.importando1') : t('imp.title.importandoN', { n: num(tot.n) });
@@ -203,6 +252,8 @@ function painelFim(s) {
   const falhas = s.arquivos.filter((a) => a.estado !== 'pronto');
   const intacta = `<div class="imp-good">${t('imp.good.intacta')}</div>`;
   const fechar = botao('impFechar', t('imp.btn.fechar'), true);
+  // Only while the app still holds the picked files (importador.js counts them).
+  const tentar = s.repetiveis ? [botao('impTentar', t('imp.btn.tentar'))] : [];
 
   if (s.modo === 'replace') {
     if (!falhas.length && !s.erroTroca) {
@@ -221,7 +272,8 @@ function painelFim(s) {
     return cabeca(t('imp.title.naoSubstituida'), `${modo} · ${t('imp.tot.arquivos', { ok: num(tot.prontos), n: num(tot.n) })}`)
       + intacta + fila(s.arquivos)
       + `<div class="imp-text">${t('imp.texto.faltaTroca')}</div>`
-      + acoes(botao('impFechar', t('imp.btn.desistirTroca')), botao('impEscolher', t('imp.btn.escolherFalta'), true));
+      + passosDoDrive(falhas, t('imp.btn.escolherFalta'))
+      + acoes(botao('impFechar', t('imp.btn.desistirTroca')), ...tentar, botao('impEscolher', t('imp.btn.escolherFalta'), true));
   }
 
   if (!falhas.length) {
@@ -237,8 +289,9 @@ function painelFim(s) {
   return cabeca(titulo, `${modo} · ${duracao}`)
     + (tot.prontos ? resultadoMerge(s.resultado) : '')
     + fila(falhas)
-    + `<div class="imp-tip">${t(tot.prontos ? 'imp.texto.escolherDeNovo' : 'imp.texto.escolherDeNovoNada')}</div>`
-    + acoes(botao('impFechar', t('imp.btn.fechar')), botao('impEscolher', escolher, true));
+    + `<div class="imp-text">${t(tot.prontos ? 'imp.texto.ficou' : 'imp.texto.nadaMudou')}</div>`
+    + passosDoDrive(falhas, escolher)
+    + acoes(botao('impFechar', t('imp.btn.fechar')), ...tentar, botao('impEscolher', escolher, true));
 }
 
 function painelInterrompida(s) {
@@ -273,12 +326,20 @@ function painelConfirmaTroca(s) {
     + acoes(botao('impFechar', t('imp.btn.desistir')), botao('impSubstituir', t('imp.btn.substituir'), true));
 }
 
+// Every redraw makes new elements, and their animations would start over: once
+// a second the waiting bar jumped back to the beginning, and a wait of minutes
+// looked stuck in a loop. `--t` starts each one where the last left off. It is
+// a multiple of the three animations app.css gives the panel (1.4, 1.6 and 2 s).
+const CICLO_MS = 56000;
+
 export function renderPainelImportacao(s, agora) {
   if (!s) return '';
   let corpo;
-  if (s.fase === 'interrompida') corpo = painelInterrompida(s);
+  if (s.fase === 'entregando') corpo = painelEntregando(s, agora);
+  else if (s.fase === 'fila') corpo = painelFila(s, agora);
+  else if (s.fase === 'interrompida') corpo = painelInterrompida(s);
   else if (s.fase === 'confirmar-troca') corpo = painelConfirmaTroca(s);
   else if (s.fase === 'fim') corpo = painelFim(s);
   else corpo = painelRodando(s, agora);
-  return `<div class="imp" role="dialog" aria-modal="true" aria-labelledby="imp-title">${corpo}</div>`;
+  return `<div class="imp" style="--t:-${agora % CICLO_MS}ms" role="dialog" aria-modal="true" aria-labelledby="imp-title">${corpo}</div>`;
 }
