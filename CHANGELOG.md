@@ -32,6 +32,46 @@ Two rules keep the number honest:
 
 Nothing yet.
 
+## [0.21.1] - 2026-12-23
+
+### Fixed
+
+- **Importing straight from Google Drive on Android no longer freezes before
+  the panel opens.** A file picked from a cloud app is an address, and opening
+  it means downloading it. 0.21.0 asked for the file's size five times before
+  drawing anything, and each time was a download with the page frozen: on a
+  failing connection, 80 s of dead screen and 15 attempts for a single pick.
+  Each file is now read once, front to back, and its size comes from its own
+  header. The same pick makes 4 attempts and never freezes the page.
+- **The wait is on screen as soon as the picker closes.** Chrome downloads a
+  cloud file before it tells the page that anything was picked. The panel now
+  shows up 0.4 s into that silence, with the time running, a way to cancel and,
+  from the start instead of after 20 seconds, the way that does not depend on
+  the connection: download with the Drive app, import from Downloads. The
+  screen stays on from that moment too.
+- **A file that never arrived is no longer called "not a Soma_play backup".**
+  The panel says that it did not arrive, or where it stopped, or that it came
+  empty, and lists the three steps of the way that works. Settings says it
+  before the pick.
+- The progress bar never goes back. It did when a file failed, and it dropped
+  from half to nothing when a big file followed a small one. The waiting bar no
+  longer starts over every second, which made a long wait look stuck.
+- `livro (1).somaplay`, the name Android gives a second download, takes the
+  place of the `livro.somaplay` that had failed instead of counting as one more.
+
+### Changed
+
+- **"Tentar de novo"** reads the same files again once the network is back,
+  without another trip through the picker.
+- Cancelling a wait and picking another file says what is going on: Android
+  does not open the picker while it is still delivering the first one.
+- The queue runs the library first and the books last. It was smallest first,
+  and knowing the sizes was what cost the downloads.
+- A file cut short is found when it ends early, not before the copy. What was
+  already copied is kept for the next try.
+
+  Precache: SHELL ~0.91 MB + VENDOR ~4.68 MB = ~5.59 MB.
+
 ## [0.21.0] - 2026-12-05
 
 ### Added
