@@ -76,8 +76,10 @@ Chromium. O que se descobriu:
   `fetch()` de uma URL de blob: o Chrome confere existência e tamanho duas vezes antes de abrir
   para ler. Somando a de antes do `change` e duas em paralelo, são 10 por escolha. Numa nuvem
   que guarda o que baixou só a primeira custa; numa que não guarda, cada uma é um download
-  inteiro. Não se sabe se o Drive guarda a cópia de um arquivo grande. Se não guarda, nenhuma
-  página consegue evitar isso.
+  inteiro. Não se sabe se o Drive guarda a cópia de um arquivo grande: o app dele tem um
+  [ajuste de tamanho do cache](https://www.slashgear.com/1256395/how-to-clear-the-google-drive-app-cache-on-your-android-phone),
+  de 100 MB a 1 GB, e não se achou o que acontece com um arquivo maior que ele. Se não guarda,
+  nenhuma página consegue evitar isso.
 - **O seletor novo (`showOpenFilePicker`, Chrome 132+) não ajuda:** também abre o arquivo antes
   de responder, e somou 11 aberturas contra 10. Descartado.
 - **O mesmo `File` pode ser lido de novo** quando a rede volta. Não precisa escolher outra vez.
