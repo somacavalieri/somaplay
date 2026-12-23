@@ -132,7 +132,6 @@ export function welcomeHTML() {
       ${S.podeInstalar ? `<button class="btn-ghost lg" data-a="instalarApp">${I.download(18)}${t('home.welcome.install')}</button>` : ''}
     </div>
 
-    <input type="file" id="file-backup" accept=".somaplay" multiple hidden>
     <input type="file" id="file-livro" accept="application/pdf" multiple hidden>
   </div>`;
 }

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { lerManifest } from '../js/backup.js';
+import { abreLeitor } from '../js/leitor.js';
 import { DEMO_URL } from '../js/samples.js';
 import { ARTISTA, MUSICA, STEMS } from '../../scripts/demo/musica.mjs';
 
@@ -20,7 +21,7 @@ import { ARTISTA, MUSICA, STEMS } from '../../scripts/demo/musica.mjs';
 const CAMINHO = fileURLToPath(new URL(`../${DEMO_URL}`, import.meta.url));
 const bytes = await readFile(CAMINHO);
 const arquivo = new File([bytes], 'soma_play-demo.somaplay');
-const { manifest, blobsStart } = await lerManifest(arquivo);
+const { manifest, blobsStart } = await lerManifest(abreLeitor(arquivo));
 
 test('o arquivo declara cifra e áudio, e nada além disso', () => {
   // 'pessoal' traria settings e trocaria o tema de quem só quis experimentar.

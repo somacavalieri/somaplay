@@ -7,7 +7,7 @@ import { mergePlan } from './merge.js';
 import { chordbookRecords, replaceChordbook, mergeChordbookRecords } from './chordbook.js';
 import { t } from './i18n.js';
 import { PARTES_TODAS, normalizaPartes, podaPorPartes } from './partes.js';
-import { ErroImportacao, posicoesDosBlobs, planoDoExport } from './importacao.js';
+import { ErroImportacao, posicoesDosBlobs, planoDoExport, tamanhoDeclarado } from './importacao.js';
 import { blobIdsDosLivros } from './books.js';
 import { limpaHTML } from './anotacoes.js';
 
@@ -185,17 +185,29 @@ export async function entregaArquivo(file) {
 // diálogo de confirmação do "Substituir tudo" vai precisar do mesmo
 // cabeçalho, por isso a função existe sozinha.
 //
+// Recebe um LEITOR (leitor.js), e não o arquivo: no Android, cada slice() de um
+// arquivo que está no Google Drive pode custar o download inteiro outra vez, e
+// uma leitura que falha volta vazia, sem erro. O leitor abre o arquivo uma vez só
+// e fica parado no primeiro byte dos blobs, pronto para copiaBlobs.
+//
 // Os erros saem com CÓDIGO (ErroImportacao), não com texto traduzido: quem
 // mostra é o painel, e é ele que decide a frase. Um JSON que não parseia é
-// "backup inválido" — antes ele vazava como SyntaxError cru para a tela.
-export async function lerManifest(file) {
-  const headProbe = await file.slice(0, MAGIC.length + 11).text();
+// "backup inválido" — antes ele vazava como SyntaxError cru para a tela. Um
+// arquivo que chegou sem byte nenhum é "vazio", e não "não é um backup": o que
+// faltou foi a entrega, e é isso que a pessoa pode resolver.
+export async function lerManifest(leitor) {
+  const jsonStart = MAGIC.length + 11;
+  const cabeca = await leitor.leAte(jsonStart);
+  if (!cabeca.length) throw new ErroImportacao('vazio');
+  const headProbe = new TextDecoder().decode(cabeca);
   if (!headProbe.startsWith(MAGIC)) throw new ErroImportacao('naoSomaplay');
   const jsonLen = parseInt(headProbe.slice(MAGIC.length, MAGIC.length + 10), 10);
-  const jsonStart = MAGIC.length + 11;
-  const json = await file.slice(jsonStart, jsonStart + jsonLen).text();
+  if (!Number.isInteger(jsonLen)) throw new ErroImportacao('invalido');
+  const json = await leitor.leAte(jsonLen);
+  // O cabeçalho cortado no meio não diz o tamanho total: sem números.
+  if (json.length < jsonLen) throw new ErroImportacao('incompleto');
   let manifest;
-  try { manifest = JSON.parse(json); } catch (e) { throw new ErroImportacao('invalido'); }
+  try { manifest = JSON.parse(new TextDecoder().decode(json)); } catch (e) { throw new ErroImportacao('invalido'); }
   if (!manifest || !manifest.songs || !manifest.artists) throw new ErroImportacao('invalido');
   return { manifest, blobsStart: jsonStart + jsonLen };
 }
@@ -315,14 +327,23 @@ export async function presencaDosBlobs(blobs) {
   return presentes;
 }
 
-// Copia, em ordem, os blobs de `faltam`; os outros já estão aqui e só são
-// pulados. A ordem do arquivo é a ordem de leitura mais gentil com um provedor
-// de conteúdo (o Drive no Android): nada de ir e voltar no arquivo.
-export async function copiaBlobs(file, blobsStart, blobs, faltam, { aoAvancar = null, aoGravar = null, sinal = null } = {}) {
-  for (const p of posicoesDosBlobs(blobsStart, blobs)) {
-    if (!faltam.has(p.id)) continue;
-    await DB.saveBlobStream(p.id, file.slice(p.inicio, p.fim, p.type), { aoAvancar, sinal });
-    if (aoGravar) aoGravar(p.id);
+// Copia, em ordem, os blobs de `faltam`; os outros já estão aqui e só passam pelo
+// leitor. Para no último que falta: num arquivo de 840 MB com um blob por copiar,
+// o que vem depois dele nem é lido. O leitor não conhece o tamanho do arquivo —
+// quem conhece é o cabeçalho —, por isso o total declarado entra no erro aqui.
+export async function copiaBlobs(leitor, blobsStart, blobs, faltam, { aoAvancar = null, sinal = null } = {}) {
+  let restam = faltam.size;
+  try {
+    for (const p of posicoesDosBlobs(blobsStart, blobs)) {
+      if (!restam) return;
+      if (!faltam.has(p.id)) continue;
+      await leitor.pula(p.inicio - leitor.pos);
+      await DB.saveBlobStream(p.id, leitor.fluxo(p.size), { type: p.type, aoAvancar, sinal });
+      restam--;
+    }
+  } catch (e) {
+    if (e instanceof ErroImportacao) e.params.declara = tamanhoDeclarado(blobsStart, blobs);
+    throw e;
   }
 }
 

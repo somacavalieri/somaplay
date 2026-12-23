@@ -960,6 +960,8 @@ body.importando{overflow:hidden}
 .imp-sub{margin-top:6px;color:var(--muted);font-size:14px;overflow-wrap:anywhere}
 .imp-text{color:var(--muted);font-size:15px;line-height:1.5}
 .imp-tip{color:var(--muted);font-size:14px;line-height:1.5;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.imp-tip b{color:var(--text);font-weight:600}
+.imp-tip ol{margin:8px 0 0;padding-left:20px;display:flex;flex-direction:column;gap:4px}
 .imp-good{padding:12px 14px;border-radius:12px;background:var(--green-tint);color:var(--green);font-weight:600;font-size:15px}
 .imp-warn{padding:12px 14px;border-radius:12px;background:var(--red-tint);color:var(--text);font-size:14px;line-height:1.5;display:flex;flex-direction:column;gap:6px}
 .imp-tots{display:flex;flex-direction:column;gap:8px}
@@ -982,6 +984,9 @@ body.importando{overflow:hidden}
 .imp-row .ic.ok{color:var(--green)}
 .imp-row .ic.err{color:var(--red)}
 .imp-row .ic.run{color:var(--accent);animation:softpulse 1.6s ease-in-out infinite}
+/* O painel é redesenhado a cada segundo; --t (importpanel.js) emenda uma animação na outra. Fica depois
+   das três regras de animation porque o atalho zera o delay. */
+.imp-bar.ind i,.imp-row .ic.run{animation-delay:var(--t,0s)}
 .imp-row .ic.wait{color:var(--muted2)}
 .imp-row .nm{flex:1;min-width:0;line-height:1.4;overflow-wrap:anywhere;color:var(--text)}
 .imp-row .nm .wait{color:var(--muted)}

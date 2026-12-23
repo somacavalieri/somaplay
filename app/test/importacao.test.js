@@ -8,39 +8,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  chaveDoArquivo, ordenaFila, verificaInteiro, blobsQueFaltam, cabeNoEspaco,
+  ordenaFila, tamanhoDeclarado, blobsQueFaltam, cabeNoEspaco,
   ErroImportacao, classificaErro, uneManifestos, leRegistro, planoDoExport, posicoesDosBlobs,
-  casaEscolhidos, arquivosDoRegistro, registroDe, somaResultado,
+  casaEscolhidos, podeTentarDeNovo, arquivosDoRegistro, registroDe, somaResultado,
 } from '../js/importacao.js';
 import { lerManifest, blobsSoltos } from '../js/backup.js';
+import { abreLeitor } from '../js/leitor.js';
 import { PARTES_TODAS } from '../js/partes.js';
 
-const f = (name, size) => ({ name, size });
+// A picked file as the rules may see it: a name and nothing else. On Android
+// asking for the size can cost the whole download (leitor.js), so it throws.
+const f = (name) => ({ name, get size() { throw new Error(`a rule asked for the size of ${name}`); } });
 
-test('chaveDoArquivo: name and size identify a picked file', () => {
-  assert.equal(chaveDoArquivo(f('livro.somaplay', 42)), 'livro.somaplay|42');
+test('ordenaFila: the library goes first and the books last', () => {
+  const fila = ordenaFila([f('somaplay-livro-b-2026-12-05.somaplay'), f('somaplay-backup-2026-12-05.somaplay'), f('somaplay-livro-a-2026-12-05.somaplay')]);
+  assert.deepEqual(fila.map((x) => x.name),
+    ['somaplay-backup-2026-12-05.somaplay', 'somaplay-livro-a-2026-12-05.somaplay', 'somaplay-livro-b-2026-12-05.somaplay']);
 });
 
-test('ordenaFila: smallest first, the same file picked twice enters once', () => {
-  const fila = ordenaFila([f('b', 30), f('a', 10), f('a', 10), f('c', 20)]);
-  assert.deepEqual(fila.map((x) => x.name), ['a', 'c', 'b']);
+test('ordenaFila: two files with the same name both stay — they may be different files', () => {
+  assert.equal(ordenaFila([f('a'), f('a')]).length, 2);
 });
 
-test('ordenaFila: same size breaks the tie by name, so the order is stable', () => {
-  const fila = ordenaFila([f('z', 5), f('m', 5)]);
-  assert.deepEqual(fila.map((x) => x.name), ['m', 'z']);
-});
-
-test('verificaInteiro: a file that reaches the end of its last blob is whole', () => {
-  assert.deepEqual(verificaInteiro(100, 10, [{ size: 40 }, { size: 50 }]), { inteiro: true, tem: 100, declara: 100 });
-});
-
-test('verificaInteiro: a file shorter than it declares is incomplete', () => {
-  assert.deepEqual(verificaInteiro(80, 10, [{ size: 40 }, { size: 50 }]), { inteiro: false, tem: 80, declara: 100 });
-});
-
-test('verificaInteiro: trailing bytes do not make a file incomplete', () => {
-  assert.equal(verificaInteiro(120, 10, [{ size: 40 }, { size: 50 }]).inteiro, true);
+test('tamanhoDeclarado: the header says how long the whole file is', () => {
+  assert.equal(tamanhoDeclarado(10, [{ size: 40 }, { size: 50 }]), 100);
+  assert.equal(tamanhoDeclarado(10, []), 10);
 });
 
 test('blobsQueFaltam: only a blob already here with the same size is skipped', () => {
@@ -68,9 +60,12 @@ test('classificaErro: our own errors keep their code and numbers', () => {
   );
 });
 
-test('classificaErro: the Android/Drive read failure becomes "leitura"', () => {
-  assert.equal(classificaErro({ name: 'NotReadableError', message: 'x' }).codigo, 'leitura');
-  assert.equal(classificaErro({ name: 'NotFoundError', message: 'x' }).codigo, 'leitura');
+// Reading the picked file only happens in leitor.js, which labels its own
+// failures. The same error names coming from anywhere else are this device's
+// storage, and "Drive could not download it" would send someone the wrong way.
+test('classificaErro: a storage error is not blamed on the file that was picked', () => {
+  assert.equal(classificaErro({ name: 'NotReadableError', message: 'x' }).codigo, 'outro');
+  assert.equal(classificaErro({ name: 'NotFoundError', message: 'x' }).codigo, 'outro');
 });
 
 test('classificaErro: a full disk during the copy becomes "espaco" without numbers', () => {
@@ -183,7 +178,7 @@ test('planoDoExport: no music to export — only the books leave', () => {
 
 const MAGIC = 'SOMAPLAY1\n';
 const comCabecalho = (json) => MAGIC + String(new TextEncoder().encode(json).byteLength).padStart(10, '0') + '\n' + json;
-const arquivo = (conteudo) => new File([conteudo], 'x.somaplay');
+const arquivo = (conteudo) => abreLeitor(new File([conteudo], 'x.somaplay'));
 
 test('lerManifest: a file that is not a .somaplay says so by code', async () => {
   await assert.rejects(lerManifest(arquivo('PK\u0003\u0004 a zip file')),
@@ -220,46 +215,74 @@ test('blobsSoltos: only ids that no song and no book uses are loose', () => {
 
 // ---- the session: what a re-pick means, what survives a closed app ----
 
-const entrada = (nome, tamanho, estado, extra = {}) =>
-  ({ chave: `${nome}|${tamanho}`, nome, tamanho, estado, erro: null, feitos: 0, total: 0, ...extra });
+const entrada = (nome, estado, extra = {}) =>
+  ({ chave: nome, nome, tamanho: null, estado, erro: null, feitos: 0, total: 0, ...extra });
+const nomes = (lista) => lista.map((a) => a.nome);
+const estados = (lista) => lista.map((a) => a.estado);
 
 test('casaEscolhidos: a file that is already in is never imported twice', () => {
-  const { arquivos, fila } = casaEscolhidos([entrada('a', 10, 'pronto')], [f('a', 10)]);
+  const { arquivos, fila } = casaEscolhidos([entrada('a', 'pronto')], [f('a')]);
   assert.equal(fila.length, 0);
-  assert.equal(arquivos[0].estado, 'pronto');
+  assert.deepEqual(estados(arquivos), ['pronto']);
 });
 
 test('casaEscolhidos: a failed file picked again starts over, without its old error', () => {
-  const antes = [entrada('a', 10, 'pronto'), entrada('b', 20, 'falhou', { erro: { codigo: 'leitura', params: {} }, feitos: 5, total: 20 })];
-  const { arquivos, fila } = casaEscolhidos(antes, [f('a', 10), f('b', 20)]);
-  assert.deepEqual(fila.map((x) => x.chave), ['b|20']);
-  const b = arquivos.find((a) => a.nome === 'b');
-  assert.equal(b.estado, 'esperando');
-  assert.equal(b.erro, null);
-  assert.equal(b.feitos, 0);
+  const antes = [entrada('a', 'pronto'), entrada('b', 'falhou', { erro: { codigo: 'leitura', params: {} }, feitos: 5, total: 20, tamanho: 30 })];
+  const { arquivos, fila } = casaEscolhidos(antes, [f('a'), f('b')]);
+  assert.deepEqual(fila.map((x) => x.file.name), ['b']);
+  assert.equal(fila[0].chave, 'b');
+  assert.deepEqual(arquivos[1], entrada('b', 'esperando'));
   assert.equal(antes[1].estado, 'falhou', 'the session it was given is not mutated');
 });
 
-test('casaEscolhidos: the same name with another size is that file downloaded again', () => {
-  const antes = [entrada('livro.somaplay', 180, 'falhou', { erro: { codigo: 'incompleto', params: {} } })];
-  const { arquivos, fila } = casaEscolhidos(antes, [f('livro.somaplay', 301)]);
-  assert.equal(arquivos.length, 1);
-  assert.equal(arquivos[0].chave, 'livro.somaplay|301');
-  assert.equal(arquivos[0].tamanho, 301);
-  assert.deepEqual(fila.map((x) => x.chave), ['livro.somaplay|301']);
+test('casaEscolhidos: "livro (1)" is livro downloaded again, and takes the place of the one that failed', () => {
+  const antes = [entrada('livro.somaplay', 'falhou')];
+  const { arquivos, fila } = casaEscolhidos(antes, [f('livro (1).somaplay')]);
+  assert.deepEqual(nomes(arquivos), ['livro (1).somaplay']);
+  assert.equal(fila.length, 1);
+  assert.equal(fila[0].chave, arquivos[0].chave);
 });
 
-test('casaEscolhidos: a file the session did not know joins it, and the queue is smallest first', () => {
-  const { arquivos, fila } = casaEscolhidos([entrada('a', 10, 'falhou')], [f('novo', 50), f('a', 10)]);
-  assert.deepEqual(arquivos.map((a) => a.nome), ['a', 'novo']);
-  assert.deepEqual(fila.map((x) => x.chave), ['a|10', 'novo|50']);
-  assert.equal(fila[1].file.name, 'novo');
+test('casaEscolhidos: "(1)" also matches the other way round, and other parentheses are just a name', () => {
+  assert.deepEqual(nomes(casaEscolhidos([entrada('livro (2).somaplay', 'falhou')], [f('livro.somaplay')]).arquivos), ['livro.somaplay']);
+  assert.equal(casaEscolhidos([entrada('show.somaplay', 'falhou')], [f('show (ao vivo).somaplay')]).arquivos.length, 2);
 });
 
-test('casaEscolhidos: starting from nothing, every picked file is queued once', () => {
-  const { arquivos, fila } = casaEscolhidos([], [f('b', 20), f('a', 10), f('a', 10)]);
-  assert.deepEqual(arquivos.map((a) => a.nome), ['a', 'b']);
+test('casaEscolhidos: a copy of a file that is in does not take its place — it joins', () => {
+  const { arquivos, fila } = casaEscolhidos([entrada('livro.somaplay', 'pronto')], [f('livro (1).somaplay')]);
+  assert.deepEqual(estados(arquivos), ['pronto', 'esperando']);
+  assert.equal(fila.length, 1);
+});
+
+test('casaEscolhidos: a file the session did not know joins it', () => {
+  const { arquivos, fila } = casaEscolhidos([entrada('a', 'falhou')], [f('novo'), f('a')]);
+  assert.deepEqual(nomes(arquivos), ['a', 'novo']);
+  assert.deepEqual(fila.map((x) => x.chave), ['a', 'novo']);
+});
+
+test('casaEscolhidos: two picked files with the same name are two entries, each with its own key', () => {
+  const { arquivos, fila } = casaEscolhidos([], [f('a'), f('a')]);
+  assert.deepEqual(nomes(arquivos), ['a', 'a']);
+  assert.equal(new Set(arquivos.map((a) => a.chave)).size, 2);
+  assert.deepEqual(fila.map((x) => x.chave), arquivos.map((a) => a.chave));
+});
+
+test('casaEscolhidos: picking those two again finds the two of them', () => {
+  const antes = casaEscolhidos([], [f('a'), f('a')]).arquivos.map((a) => ({ ...a, estado: 'falhou' }));
+  const { arquivos, fila } = casaEscolhidos(antes, [f('a'), f('a')]);
+  assert.equal(arquivos.length, 2);
   assert.equal(fila.length, 2);
+});
+
+test('podeTentarDeNovo: reading the same file again can help when it did not arrive', () => {
+  const falhou = (codigo) => podeTentarDeNovo(entrada('a', 'falhou', { erro: { codigo, params: {} } }));
+  for (const codigo of ['leitura', 'vazio', 'incompleto', 'espaco', 'outro']) assert.equal(falhou(codigo), true, codigo);
+  // The bytes are here and they are wrong: the same file will say the same.
+  assert.equal(falhou('naoSomaplay'), false);
+  assert.equal(falhou('invalido'), false);
+  assert.equal(podeTentarDeNovo(entrada('a', 'cancelado')), true);
+  assert.equal(podeTentarDeNovo(entrada('a', 'esperando')), true);
+  assert.equal(podeTentarDeNovo(entrada('a', 'pronto')), false);
 });
 
 test('arquivosDoRegistro: after a closed app, a merge keeps what got in', () => {
@@ -283,7 +306,7 @@ test('arquivosDoRegistro: a replace starts every file over — its manifests die
 test('registroDe: only what survives a reload is written, and it reads back', () => {
   const s = {
     id: 's1', modo: 'replace', fase: 'rodando', blobs: new Set(['x', 'y']),
-    arquivos: [entrada('a', 10, 'copiando', { feitos: 3, total: 10, erro: null })],
+    arquivos: [entrada('a', 'copiando', { chave: 'a|10', tamanho: 10, feitos: 3, total: 10 })],
   };
   const r = registroDe(s, 1234);
   assert.deepEqual(r, {

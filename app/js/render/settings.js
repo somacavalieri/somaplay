@@ -104,7 +104,6 @@ export function renderSettings() {
 
       </div>
     </div>
-    <input type="file" id="file-backup" accept=".somaplay" multiple hidden>
   </div>`;
 }
 
@@ -250,5 +249,6 @@ function blocoImportar() {
     <div style="color:var(--muted);font-size:13px;margin:8px 2px 18px">${t('settings.import.mergeSub')}</div>
     <button class="btn-ghost danger" style="width:100%;height:44px" data-a="importBackup">${t('settings.import.replace')}</button>
     <div style="color:var(--muted);font-size:13px;margin:8px 2px 0">${t('settings.import.replaceSub')}</div>
+    <div style="color:var(--muted);font-size:13px;line-height:1.5;margin:16px 2px 0;padding-top:14px;border-top:1px solid var(--border)">${t('settings.import.drive')}</div>
   </div>`;
 }
