@@ -72,6 +72,14 @@ Chromium. O que se descobriu:
   chegou.
 - **`file.stream()` é a única leitura que não congela a página e que conta quando falha**
   (`TypeError: network error`).
+- **Ler um arquivo inteiro uma vez são 7 aberturas em sequência**, por `stream()` ou por
+  `fetch()` de uma URL de blob: o Chrome confere existência e tamanho duas vezes antes de abrir
+  para ler. Somando a de antes do `change` e duas em paralelo, são 10 por escolha. Numa nuvem
+  que guarda o que baixou só a primeira custa; numa que não guarda, cada uma é um download
+  inteiro. Não se sabe se o Drive guarda a cópia de um arquivo grande. Se não guarda, nenhuma
+  página consegue evitar isso.
+- **O seletor novo (`showOpenFilePicker`, Chrome 132+) não ajuda:** também abre o arquivo antes
+  de responder, e somou 11 aberturas contra 10. Descartado.
 - **O mesmo `File` pode ser lido de novo** quando a rede volta. Não precisa escolher outra vez.
 - **Enquanto o Android não termina de entregar uma escolha, o Chrome não abre outro seletor
   naquela aba** — nem depois de recarregar a página. O pedido fica numa fila e o seletor abre
@@ -152,14 +160,18 @@ importação roda — numa importação de minutos, o painel é a única coisa q
 que ler bem com o tablet na estante. Mostra:
 
 - o título com o modo e o tempo decorrido; **Cancelar** enquanto roda;
-- a barra geral (arquivos prontos de N, MB de MB) e a fila, um arquivo por linha, com ✓,
-  a barra do arquivo atual, ○ para os que esperam e ✕ com o motivo para os que falharam;
+- a barra geral e a fila, um arquivo por linha, com ✓, a barra do arquivo atual, ○ para os que
+  esperam e ✕ com o motivo para os que falharam. A barra geral **conta arquivos, em partes
+  iguais, e nunca recua**: um arquivo que falhou está resolvido, e os tamanhos só vão sendo
+  conhecidos ao longo da fila. Ao lado, quantos entraram e quantos MB vieram ("X de Y" só
+  quando é um arquivo);
 - **Esperando o arquivo** quando o primeiro byte ainda não chegou: barra que só se mexe,
   o tempo correndo, "se ele está no Google Drive, o Drive está baixando agora", e a dica de
   baixar pelo app do Drive e importar da pasta Downloads. **Este painel aparece assim que o
   seletor fecha** (0,4 s de silêncio bastam para saber que o arquivo não é local), e não só
   quando o app recebe o arquivo; a dica está lá desde o começo, e não depois de 20 s. A tela
-  fica acesa desde esse momento;
+  fica acesa desde esse momento. O mesmo 0,4 s vale entre um arquivo e outro da fila: arquivo
+  local chega em milissegundos, e um painel que vai e volta é uma piscada;
 - **O Android ainda está ocupado** quando a pessoa cancelou essa espera e quer escolher outro
   arquivo antes de a primeira entrega acabar: diz que o seletor abre sozinho, e que fechar e
   abrir o app resolve na hora;
@@ -189,8 +201,8 @@ Os erros são traduzidos para o que a pessoa pode fazer (*escolha do construtor*
 
 ## Escolhas do construtor
 
-- **Cópia em fluxo.** Cada blob é copiado com `blob.stream().pipeTo(writable)` sobre o
-  `FileSystemWritableFileStream` do OPFS, contando bytes no caminho. Dá progresso dentro do
+- **Cópia em fluxo.** Cada blob é um trecho da leitura única do arquivo (`leitor.fluxo(n)`),
+  levado com `pipeTo` ao `FileSystemWritableFileStream` do OPFS, contando bytes no caminho. Dá progresso dentro do
   livro de 301 MB, deixa Cancelar abortar no meio (o arquivo temporário do OPFS é
   descartado, nada pela metade fica com o nome do blob) e lê o arquivo em ordem, que é o
   padrão de acesso mais gentil com um provedor de conteúdo. No fallback IndexedDB (sem
@@ -205,7 +217,9 @@ Os erros são traduzidos para o que a pessoa pode fazer (*escolha do construtor*
   de cada um, e os ids de blob gravados por arquivos que ainda não entraram. Não vai em
   `S.settings` de propósito — `settings` viaja dentro do backup (`pessoal`), e uma
   importação pendente é fato deste aparelho. É o que permite o aviso depois de uma
-  interrupção.
+  interrupção. O Chrome leva `localStorage` ao disco com alguns segundos de atraso: se o app
+  for morto nesse intervalo, o aviso pode não vir, ou listar como faltando um arquivo que já
+  entrou. Escolhê-lo de novo não copia nada.
 - **Limpeza só do que a importação escreveu.** Ao Fechar ou Dispensar uma sessão que não
   completou, apagam-se os blobs que ela gravou e que nenhuma música ou livro usa. Nunca
   uma varredura geral no merge: um campo de blob esquecido em `blobIdsDasMusicas` viraria
@@ -257,4 +271,8 @@ em aberto.** O que já foi verificado:
 4. **No Android de teste** (0.21.1), com o provedor que imita a nuvem: entrega que falha, que
    demora, que não guarda o que baixou e que corta no meio; arquivo local; desistir no
    seletor; cancelar a espera e escolher outro; tentar de novo com a rede de volta.
+   **Feito em 2026-12-23**, mais: um livro de 315 MB da pasta Downloads (3 s); quatro arquivos
+   juntos com um cortado; cancelar em 30% e tentar de novo; o app morto no meio da cópia e
+   retomado; "Substituir tudo" com um arquivo quebrado (biblioteca intacta) e com o conjunto
+   inteiro. No Chrome do computador (159): a demo, três arquivos juntos e o "(1)".
 5. **No tablet**, pelo usuário: o mesmo conjunto escolhido direto do Google Drive.
